@@ -609,6 +609,90 @@ def konversi(path_masuk, path_keluar, pengaturan=None):
     return nota
 
 
+def daftar_printer():
+    """Nama printer yang terpasang di Windows (urut abjad)."""
+    if not _AKTIF_WINDOWS:
+        return []
+    try:
+        _winspool.EnumPrintersW.argtypes = [
+            wintypes.DWORD,
+            ctypes.c_wchar_p,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        _winspool.EnumPrintersW.restype = wintypes.BOOL
+
+        class _PRINTER_INFO_4(ctypes.Structure):
+            _fields_ = [
+                ("pPrinterName", ctypes.c_wchar_p),
+                ("pServerName", ctypes.c_wchar_p),
+                ("Attributes", wintypes.DWORD),
+            ]
+
+        flags = 2 | 4  # PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS
+        perlu = wintypes.DWORD(0)
+        jumlah = wintypes.DWORD(0)
+        _winspool.EnumPrintersW(
+            flags, None, 4, None, 0, ctypes.byref(perlu), ctypes.byref(jumlah)
+        )
+        if not perlu.value:
+            return []
+        buffer = ctypes.create_string_buffer(perlu.value)
+        if not _winspool.EnumPrintersW(
+            flags,
+            None,
+            4,
+            buffer,
+            perlu.value,
+            ctypes.byref(perlu),
+            ctypes.byref(jumlah),
+        ):
+            return []
+        info = ctypes.cast(buffer, ctypes.POINTER(_PRINTER_INFO_4))
+        nama = {info[i].pPrinterName for i in range(jumlah.value) if info[i].pPrinterName}
+        return sorted(nama, key=str.lower)
+    except Exception:
+        return []
+
+
+def _ketebalan_cetak(pengaturan):
+    """Nilai ketebalan cetak 0-3 dari pengaturan thermal."""
+    pengaturan = pengaturan or {}
+    try:
+        nilai = int(round(float(pengaturan.get("ketebalan_cetak", 0) or 0)))
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(3, nilai))
+
+
+def _tebalkan_grayscale(samples, lebar, tinggi, stride, level):
+    """Menebalkan huruf pada citra grayscale (min filter 1 piksel per level).
+
+    Semakin gelap piksel tetangga, semakin tebal tulisan yang tercetak.
+    Bila numpy tidak tersedia, citra dikembalikan apa adanya.
+    """
+    try:
+        import numpy as np
+    except Exception:
+        return samples
+    try:
+        penuh = np.frombuffer(samples, dtype=np.uint8).reshape(tinggi, stride).copy()
+        isi = penuh[:, :lebar]
+        for _ in range(max(0, min(3, int(level)))):
+            pad = np.pad(isi, 1, mode="edge")
+            isi = np.minimum(
+                np.minimum(pad[:-2, 1:-1], pad[2:, 1:-1]),
+                np.minimum(pad[1:-1, :-2], pad[1:-1, 2:]),
+            )
+        penuh[:, :lebar] = isi
+        return penuh.tobytes()
+    except Exception:
+        return samples
+
+
 def printer_default():
     """Nama printer default Windows (string kosong bila tidak ada)."""
     if not _AKTIF_WINDOWS:
@@ -626,11 +710,12 @@ def printer_default():
         return ""
 
 
-def cetak_dokumen(dokumen, printer="", nama_dokumen="thermal"):
+def cetak_dokumen(dokumen, printer="", nama_dokumen="thermal", ketebalan=0):
     """Mengirim dokumen pymupdf yang sudah terbuka ke antrean printer.
 
     Halaman dirender menjadi gambar lalu dikirim lewat GDI (masuk ke antrean
     cetak Windows), jadi berkas PDF tidak perlu ditulis ke disk lebih dulu.
+    `ketebalan` (0-3) menebalkan huruf saat dicetak.
     Dokumen tidak ditutup di sini - pemanggil yang menutupnya.
     Mengembalikan nama printer yang dipakai.
     """
@@ -692,7 +777,12 @@ def cetak_dokumen(dokumen, printer="", nama_dokumen="thermal"):
                 info_bitmap.bmiColors[i].rgbGreen = i
                 info_bitmap.bmiColors[i].rgbBlue = i
 
-            buffer = ctypes.create_string_buffer(pix.samples, len(pix.samples))
+            samples = pix.samples
+            if ketebalan:
+                samples = _tebalkan_grayscale(
+                    samples, pix.width, pix.height, pix.stride, ketebalan
+                )
+            buffer = ctypes.create_string_buffer(samples, len(samples))
             if _gdi32.StartPage(dc) <= 0:
                 raise OSError(f"Printer '{nama_printer}' gagal memulai halaman.")
             _gdi32.StretchDIBits(
@@ -718,17 +808,20 @@ def cetak_dokumen(dokumen, printer="", nama_dokumen="thermal"):
     return nama_printer
 
 
-def cetak_pdf(path, printer=""):
+def cetak_pdf(path, printer="", ketebalan=0):
     """Mencetak PDF langsung ke printer (tanpa aplikasi PDF).
 
     Halaman PDF dirender menjadi gambar lalu dikirim ke printer lewat GDI.
+    `ketebalan` (0-3) menebalkan huruf saat dicetak.
     Mengembalikan nama printer yang dipakai.
     """
     if not _AKTIF_WINDOWS:
         raise OSError("Cetak langsung hanya tersedia di Windows.")
     dokumen = pymupdf.open(path)
     try:
-        return cetak_dokumen(dokumen, printer, os.path.basename(path))
+        return cetak_dokumen(
+            dokumen, printer, os.path.basename(path), ketebalan
+        )
     finally:
         dokumen.close()
 
@@ -748,7 +841,9 @@ def konversi_dan_cetak(path_masuk, pengaturan=None, printer=""):
         os.path.splitext(os.path.basename(path_masuk))[0] + "_thermal"
     )
     try:
-        nama_printer = cetak_dokumen(dokumen, printer, nama_dokumen)
+        nama_printer = cetak_dokumen(
+            dokumen, printer, nama_dokumen, _ketebalan_cetak(pengaturan)
+        )
     finally:
         dokumen.close()
     return nota, nama_printer

@@ -122,6 +122,8 @@ PENGATURAN_BAWAAN = {
     "jeda_pemulihan": 30,
     # Jeda (detik) setelah dialog terdeteksi sebelum mulai mengetik.
     "jeda_dialog_siap": 0.6,
+    # Faktor pengali jeda dari slider 'Kecepatan Respon' (0.3 = sangat cepat).
+    "kecepatan_respon": 0.6,
     # --- Tab Bulk Print Thermal ---
     "thermal": {
         # Lebar kertas thermal (mm) dan ukuran font (pt) hasil konversi.
@@ -170,6 +172,8 @@ PENGATURAN_BAWAAN = {
         "nama_printer": "",
         # Jeda (detik) antar dokumen saat mencetak berurutan.
         "jeda_antar_cetak": 2,
+        # Ketebalan huruf saat dicetak (0 = normal, 1-3 makin tebal).
+        "ketebalan_cetak": 0,
     },
     # Cek judul jendela sebelum mengetik (mencegah ketikan masuk ke jendela salah).
     "cek_jendela": True,
@@ -180,6 +184,9 @@ PENGATURAN_BAWAAN = {
     "folder_pdf": "",
     # Ingat folder penyimpanan per tanggal ("2026-10-01": "D:\\Laporan").
     "folder_pdf_per_tanggal": {},
+    # Nomor transaksi awal & akhir terakhir, dipakai lagi saat aplikasi dibuka.
+    "no_transaksi_awal": 1,
+    "no_transaksi_akhir": 10,
     # True = dialog folder selalu muncul walau folder tanggal itu sudah diingat.
     "tanya_folder_setiap_kali": False,
 }
@@ -455,6 +462,11 @@ class AutoJasperApp:
 
         # Pengaturan & antrean update UI dari thread pekerja
         self.pengaturan = muat_pengaturan()
+        # Kecepatan respon terakhir dipakai lagi saat aplikasi dibuka ulang
+        self._delay_multiplier = min(
+            1.5,
+            max(0.3, ambil_angka(self.pengaturan, "kecepatan_respon", 0.6)),
+        )
         self.transaksi_per_halaman = max(
             1, ambil_angka(self.pengaturan, "transaksi_per_halaman", 10, int)
         )
@@ -533,23 +545,39 @@ class AutoJasperApp:
         no_subframe = ttk.Frame(form_frame)
         no_subframe.grid(row=1, column=1, sticky="w", pady=4, padx=5)
 
+        no_awal_tersimpan = max(
+            1, ambil_angka(self.pengaturan, "no_transaksi_awal", 1, int)
+        )
+        no_akhir_tersimpan = max(
+            no_awal_tersimpan,
+            ambil_angka(self.pengaturan, "no_transaksi_akhir", 10, int),
+        )
+
         self.ent_no_awal = ttk.Entry(no_subframe, width=10)
-        self.ent_no_awal.insert(0, "1")
+        self.ent_no_awal.insert(0, str(no_awal_tersimpan))
         self.ent_no_awal.pack(side="left")
 
         ttk.Label(no_subframe, text="sampai").pack(side="left", padx=6)
 
         self.ent_no_akhir = ttk.Entry(no_subframe, width=10)
-        self.ent_no_akhir.insert(0, "10")
+        self.ent_no_akhir.insert(0, str(no_akhir_tersimpan))
         self.ent_no_akhir.pack(side="left")
 
         # 3. Jumlah Transaksi (otomatis dari rentang awal-akhir)
         ttk.Label(form_frame, text="Jumlah Transaksi:").grid(row=2, column=0, sticky="w", pady=4)
-        self.lbl_jumlah_transaksi = ttk.Label(form_frame, text="10", font=("Helvetica", 9, "bold"))
+        self.lbl_jumlah_transaksi = ttk.Label(
+            form_frame,
+            text=str(no_akhir_tersimpan - no_awal_tersimpan + 1),
+            font=("Helvetica", 9, "bold"),
+        )
         self.lbl_jumlah_transaksi.grid(row=2, column=1, sticky="w", pady=4, padx=5)
 
         self.ent_no_awal.bind("<KeyRelease>", self.update_jumlah_transaksi)
         self.ent_no_akhir.bind("<KeyRelease>", self.update_jumlah_transaksi)
+        # Rentang diingat saat kolom ditinggalkan atau Enter ditekan.
+        for ent in (self.ent_no_awal, self.ent_no_akhir):
+            ent.bind("<FocusOut>", self._simpan_rentang_transaksi)
+            ent.bind("<Return>", self._simpan_rentang_transaksi)
 
         # 3b. Folder PDF yang diingat untuk tanggal terpilih
         ttk.Label(form_frame, text="Folder PDF:").grid(row=4, column=0, sticky="w", pady=4)
@@ -582,15 +610,19 @@ class AutoJasperApp:
             speed_subframe, 
             from_=0.3, 
             to=1.5, 
-            value=0.6, 
+            value=self._delay_multiplier, 
             orient="horizontal", 
             length=130,
             command=self.update_label_speed
         )
         self.slider_speed.pack(side="left", padx=(0, 5))
+        # Lepas geseran/panah keyboard -> simpan agar dipakai lagi nanti
+        self.slider_speed.bind("<ButtonRelease-1>", self._simpan_kecepatan)
+        self.slider_speed.bind("<KeyRelease>", self._simpan_kecepatan)
 
-        self.lbl_speed_val = ttk.Label(speed_subframe, text="Cepat (0.6x)", font=("Helvetica", 8, "bold"))
+        self.lbl_speed_val = ttk.Label(speed_subframe, text="", font=("Helvetica", 8, "bold"))
         self.lbl_speed_val.pack(side="left")
+        self.update_label_speed(self._delay_multiplier)
 
         # Frame Tombol Aksi
         btn_frame = ttk.Frame(self.tab_automasi, padding=10)
@@ -643,6 +675,23 @@ class AutoJasperApp:
         # Tab kedua: konversi + cetak massal ke kertas thermal
         self.create_tab_thermal()
 
+        # Dua tab baru masih berupa placeholder
+        self.create_tab_placeholder(" Rekap Laporan ", "Rekap Laporan")
+        self.create_tab_placeholder(" Pengaturan Lanjutan ", "Pengaturan Lanjutan")
+
+    def create_tab_placeholder(self, judul_tab, judul_isi):
+        """Membuat tab kosong sebagai penanda fitur yang belum tersedia."""
+        tab = ttk.Frame(self.notebook)
+        self.notebook.add(tab, text=judul_tab)
+        ttk.Label(
+            tab, text=judul_isi, font=("Helvetica", 12, "bold")
+        ).pack(pady=(60, 6))
+        ttk.Label(
+            tab,
+            text="Tab ini masih kosong dan akan diisi pada pembaruan berikutnya.",
+            foreground="#777777",
+        ).pack()
+
     # ------------------------------------------------------------------
     # TAB BULK PRINT THERMAL
     # ------------------------------------------------------------------
@@ -681,7 +730,7 @@ class AutoJasperApp:
         list_frame.pack(fill="both", expand=True, padx=12, pady=6)
 
         self.lst_pdf = tk.Listbox(
-            list_frame, height=7, selectmode="extended", font=("Consolas", 8)
+            list_frame, height=5, selectmode="extended", font=("Consolas", 8)
         )
         scroll = ttk.Scrollbar(
             list_frame, orient="vertical", command=self.lst_pdf.yview
@@ -746,9 +795,64 @@ class AutoJasperApp:
         )
         ttk.Checkbutton(
             self.tab_thermal,
-            text="Cetak otomatis ke printer default setelah konversi",
+            text="Cetak otomatis setelah konversi (pakai printer di bawah)",
             variable=self.var_cetak_thermal,
         ).pack(anchor="w", padx=12, pady=(6, 0))
+
+        # Pengaturan printer: pilihan printer + ketebalan huruf saat dicetak
+        printer_frame = ttk.LabelFrame(
+            self.tab_thermal, text=" Pengaturan Printer ", padding=8
+        )
+        printer_frame.pack(fill="x", padx=12, pady=6)
+
+        ttk.Label(printer_frame, text="Printer:").grid(
+            row=0, column=0, sticky="w", pady=2
+        )
+        try:
+            daftar_printer = konversi_thermal.daftar_printer()
+        except Exception:
+            daftar_printer = []
+        simpan_printer = str(
+            pengaturan_thermal.get("nama_printer", "") or ""
+        ).strip()
+        pilihan_printer = ["(default Windows)"] + daftar_printer
+        if simpan_printer and simpan_printer not in pilihan_printer:
+            pilihan_printer.append(simpan_printer)
+        self.cmb_printer_thermal = ttk.Combobox(
+            printer_frame, values=pilihan_printer, state="readonly", width=30
+        )
+        self.cmb_printer_thermal.set(simpan_printer or "(default Windows)")
+        self.cmb_printer_thermal.grid(row=0, column=1, sticky="w", padx=6, pady=2)
+
+        ttk.Label(printer_frame, text="Ketebalan tulisan:").grid(
+            row=1, column=0, sticky="w", pady=2
+        )
+        tebal_sub = ttk.Frame(printer_frame)
+        tebal_sub.grid(row=1, column=1, sticky="w", padx=6, pady=2)
+        self._ketebalan_cetak = int(
+            ambil_angka(pengaturan_thermal, "ketebalan_cetak", 0, int)
+        )
+        self.slider_ketebalan = ttk.Scale(
+            tebal_sub,
+            from_=0,
+            to=3,
+            value=min(3, max(0, self._ketebalan_cetak)),
+            orient="horizontal",
+            length=120,
+            command=self.update_label_ketebalan,
+        )
+        self.slider_ketebalan.pack(side="left", padx=(0, 5))
+        self.lbl_ketebalan = ttk.Label(
+            tebal_sub, text="", font=("Helvetica", 8, "bold")
+        )
+        self.lbl_ketebalan.pack(side="left")
+        self.update_label_ketebalan(self._ketebalan_cetak)
+
+        ttk.Label(
+            printer_frame,
+            text="Ketebalan menebalkan huruf saat dicetak (0 = normal).",
+            font=("Helvetica", 8),
+        ).grid(row=2, column=0, columnspan=2, sticky="w")
 
         aksi_frame = ttk.Frame(self.tab_thermal, padding=10)
         aksi_frame.pack(fill="x")
@@ -1018,6 +1122,7 @@ class AutoJasperApp:
         thermal = self.pengaturan.setdefault("thermal", {})
         thermal["simpan_pdf_thermal"] = simpan
         thermal["cetak_setelah_konversi"] = cetak
+        self._catat_setelan_printer(thermal)
         self.simpan_pengaturan()
 
         self.log("=" * 45)
@@ -1032,6 +1137,24 @@ class AutoJasperApp:
             args=(daftar, folder, cetak, simpan),
             daemon=True,
         ).start()
+
+    def _printer_terpilih(self):
+        """Nama printer dari combobox; kosong = printer default Windows."""
+        nilai = self.cmb_printer_thermal.get().strip()
+        return "" if nilai == "(default Windows)" else nilai
+
+    def update_label_ketebalan(self, val):
+        """Memperbarui label ketebalan saat slider digeser."""
+        nilai = int(round(float(val)))
+        self._ketebalan_cetak = nilai
+        self.lbl_ketebalan.config(
+            text="Normal" if nilai <= 0 else f"+{nilai} tebal"
+        )
+
+    def _catat_setelan_printer(self, thermal):
+        """Menyimpan pilihan printer & ketebalan ke dict pengaturan thermal."""
+        thermal["nama_printer"] = self._printer_terpilih()
+        thermal["ketebalan_cetak"] = int(self._ketebalan_cetak)
 
     def _kerja_thermal(self, daftar, folder, cetak, simpan=True):
         """Worker: konversi tiap PDF, simpan dan/atau langsung cetak."""
@@ -1095,7 +1218,9 @@ class AutoJasperApp:
                 if cetak:
                     try:
                         printer = konversi_thermal.cetak_pdf(
-                            tujuan, pengaturan.get("nama_printer", "")
+                            tujuan,
+                            pengaturan.get("nama_printer", ""),
+                            int(pengaturan.get("ketebalan_cetak", 0) or 0),
                         )
                         self.log(f"[CETAK] -> {printer}")
                     except OSError as e:
@@ -1162,6 +1287,9 @@ class AutoJasperApp:
 
         self._thermal_aktif = True
         self._atur_tombol_thermal(True)
+        thermal = self.pengaturan.setdefault("thermal", {})
+        self._catat_setelan_printer(thermal)
+        self.simpan_pengaturan()
         self.log("=" * 45)
         self.log(f"[CETAK] Mencetak {len(tujuan)} file hasil konversi.")
         threading.Thread(
@@ -1189,7 +1317,9 @@ class AutoJasperApp:
                 self._status_thermal(f"{nomor}/{len(tujuan)}: {nama}")
                 try:
                     printer = konversi_thermal.cetak_pdf(
-                        path, pengaturan.get("nama_printer", "")
+                        path,
+                        pengaturan.get("nama_printer", ""),
+                        int(pengaturan.get("ketebalan_cetak", 0) or 0),
                     )
                     berhasil += 1
                     self.log(f"[CETAK] {nama} -> {printer}")
@@ -1210,6 +1340,24 @@ class AutoJasperApp:
     def saat_jendela_dipulihkan(self, event=None):
         """Aktifkan kembali always-on-top saat jendela dipulihkan."""
         self.root.attributes("-topmost", True)
+
+    def _simpan_rentang_transaksi(self, event=None):
+        """Menyimpan nomor transaksi awal & akhir agar dipakai lagi nanti."""
+        try:
+            no_awal = int(self.ent_no_awal.get().strip())
+            no_akhir = int(self.ent_no_akhir.get().strip())
+        except ValueError:
+            return  # biarkan nilai lama; input belum valid
+        if no_awal <= 0 or no_akhir < no_awal:
+            return
+        if (
+            self.pengaturan.get("no_transaksi_awal") == no_awal
+            and self.pengaturan.get("no_transaksi_akhir") == no_akhir
+        ):
+            return
+        self.pengaturan["no_transaksi_awal"] = no_awal
+        self.pengaturan["no_transaksi_akhir"] = no_akhir
+        self.simpan_pengaturan()
 
     def update_jumlah_transaksi(self, event=None):
         """Menghitung jumlah transaksi dari rentang no. awal sampai no. akhir."""
@@ -1234,6 +1382,14 @@ class AutoJasperApp:
         else:
             txt = f"Lambat ({val_float:.1f}x)"
         self.lbl_speed_val.config(text=txt)
+
+    def _simpan_kecepatan(self, event=None):
+        """Menyimpan kecepatan respon ke pengaturan.json."""
+        nilai = round(float(self._delay_multiplier), 2)
+        if abs(ambil_angka(self.pengaturan, "kecepatan_respon", -1) - nilai) < 0.001:
+            return
+        self.pengaturan["kecepatan_respon"] = nilai
+        self.simpan_pengaturan()
 
     def get_delay_multiplier(self):
         """Mengambil faktor pengali jeda waktu (thread-safe)."""
@@ -1404,6 +1560,8 @@ class AutoJasperApp:
             )
             return None
 
+        # Rentang yang valid langsung diingat untuk sesi berikutnya.
+        self._simpan_rentang_transaksi()
         return no_awal, no_akhir
 
     def pilih_folder_pdf(self, tanggal_iso):
@@ -1620,6 +1778,31 @@ class AutoJasperApp:
             )
         return None
 
+    def tunggu_jendela_baru(self, judul_sebelum, keterangan):
+        """Menunggu jendela yang belum ada sebelum aksi terakhir.
+
+        Hanya jendela baru yang diterima, sehingga jendela aplikasi Java atau
+        GUI automasi tidak mungkin dikira sebagai jendela preview. Kesalahan
+        itu membuat preview dianggap masih terbuka padahal PDF sudah tersimpan.
+        """
+        timeout = max(1.0, ambil_angka(self.pengaturan, "timeout_jendela", 20))
+        batas = time.time() + timeout
+        while self.is_running and time.time() < batas:
+            for judul in daftar_judul_jendela() or []:
+                if (
+                    judul
+                    and judul != self._judul_gui
+                    and judul not in judul_sebelum
+                ):
+                    return judul
+            time.sleep(0.2)
+        if self.is_running:
+            self.log(
+                f"[PERINGATAN] {keterangan} tidak terdeteksi dalam "
+                f"{timeout:.0f} detik."
+            )
+        return None
+
     def tunggu_fokus(self, judul_target, keterangan):
         """Memberi waktu dialog siap, lalu memastikan fokus masih di sana.
 
@@ -1712,18 +1895,35 @@ class AutoJasperApp:
         membuat berkas, penyimpanan yang gagal akan tampak berhasil. Karena itu
         berkas harus valid dan (bila `stempel_awal` diberikan) berubah ukuran
         atau waktu ubahnya dibanding sebelum proses.
+
+        Jasper menulis berkas beberapa saat setelah dialog simpan tertutup,
+        jadi keberadaan berkas ditunggu (bukan diperiksa sekali) dan ukurannya
+        harus sudah stabil sebelum dianggap selesai.
         """
         if not self.pengaturan.get("verifikasi_file", True):
             return True
         folder = str(self.pengaturan.get("folder_pdf", "") or "").strip()
         if not folder:
             return True  # folder belum diisi -> tidak bisa diverifikasi
-        stempel_akhir = self.stempel_pdf(nama_file_saja)
-        if not stempel_akhir or stempel_akhir[0] <= 0:
-            return False
-        if stempel_awal is not None and stempel_akhir == stempel_awal:
-            return False  # berkas lama, tidak ikut tertulis ulang
-        return True
+
+        tunggu = max(
+            0.0, ambil_angka(self.pengaturan, "timeout_verifikasi_file", 6)
+        )
+        batas = time.time() + tunggu
+        while True:
+            stempel = self.stempel_pdf(nama_file_saja)
+            if (
+                stempel
+                and stempel[0] > 0
+                and (stempel_awal is None or stempel != stempel_awal)
+            ):
+                # Pastikan penulisan sudah selesai: ukuran/waktu tidak berubah.
+                time.sleep(0.3)
+                if self.stempel_pdf(nama_file_saja) == stempel:
+                    return True
+            if not self.is_running or time.time() >= batas:
+                return False
+            time.sleep(0.25)
 
     def bersihkan_dialog(self):
         """Menutup dialog sisa agar percobaan ulang mulai dari kondisi bersih.
@@ -1838,9 +2038,17 @@ class AutoJasperApp:
         cek = self.cek_jendela_aktif()
         # Catat kondisi berkas sebelum proses untuk mendeteksi PDF basi.
         stempel_awal = self.stempel_pdf(nama_file_saja)
+        # Judul preview selalu direset, supaya judul transaksi sebelumnya tidak
+        # dipakai untuk memverifikasi penutupan jendela.
+        self._judul_preview = ""
         judul_awal = judul_jendela_aktif() if cek else ""
-        if judul_awal:
+        if judul_awal and judul_awal != self._judul_gui:
             self._judul_aplikasi = judul_awal
+        # Daftar jendela sebelum preview dibuka: jendela lama tidak boleh
+        # dianggap sebagai preview baru.
+        judul_sebelum_preview = set(
+            daftar_judul_jendela() or []
+        ) if cek else set()
 
         # 1. Klik Print Preview (Poin 2)
         if not self.klik_tombol_preview():
@@ -1848,11 +2056,12 @@ class AutoJasperApp:
 
         # 2. Tunggu JasperViewer benar-benar terbuka
         if cek:
-            judul_preview = self.tunggu_jendela_berubah(
-                judul_awal, "Jendela preview Jasper"
+            judul_preview = self.tunggu_jendela_baru(
+                judul_sebelum_preview, "Jendela preview Jasper"
             )
             if judul_preview:
                 self._judul_preview = judul_preview
+                self.log(f"[INFO] Jendela preview terdeteksi: '{judul_preview}'")
             else:
                 time.sleep(1.2 * mult)  # deteksi gagal -> pakai jeda lama
         else:
@@ -1950,9 +2159,24 @@ class AutoJasperApp:
 
         # 10. Pastikan jendela preview benar-benar tertutup
         if cek and self._judul_preview:
-            if not self.tunggu_jendela_tertutup(
+            tertutup = self.tunggu_jendela_tertutup(
                 self._judul_preview, "Jendela preview Jasper"
+            )
+            if not tertutup and self._judul_preview in (
+                daftar_judul_jendela() or []
             ):
+                # alt+f4 sebelumnya bisa jatuh ke jendela lain; fokuskan
+                # preview dengan judul yang pasti, lalu tutup sekali lagi.
+                self.log(
+                    "[INFO] Fokuskan dan tutup lagi jendela preview Jasper..."
+                )
+                if fokuskan_jendela(self._judul_preview):
+                    time.sleep(0.3 * mult)
+                    pyautogui.hotkey('alt', 'f4')
+                    tertutup = self.tunggu_jendela_tertutup(
+                        self._judul_preview, "Jendela preview Jasper"
+                    )
+            if not tertutup:
                 self.log(
                     "[GAGAL] Jendela preview masih terbuka. Transaksi "
                     "dianggap belum selesai."
@@ -1963,9 +2187,9 @@ class AutoJasperApp:
         # 11. Verifikasi berkas benar-benar tersimpan (bukan berkas lama)
         if not self.verifikasi_pdf(nama_file_saja, stempel_awal):
             self.log(
-                f"[GAGAL] File '{nama_file_saja}.pdf' tidak ditemukan atau "
-                "tidak diperbarui di folder tujuan (kemungkinan masih file "
-                "lama)."
+                f"[GAGAL] File '{nama_file_saja}.pdf' tidak muncul atau "
+                "tidak diperbarui di folder tujuan meski sudah ditunggu "
+                "(kemungkinan penyimpanan gagal atau masih file lama)."
             )
             self.simpan_screenshot_debug("file_hilang")
             return False
