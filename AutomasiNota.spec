@@ -6,11 +6,13 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=[('tombol_preview.png', '.'), ('tombol_next.png', '.')],
-    hiddenimports=['tkcalendar', 'babel.numbers'],
+    # cv2 + numpy wajib dibundel: pyautogui.locateOnScreen(confidence=...)
+    # membutuhkan OpenCV. Tanpa keduanya, deteksi tombol selalu gagal di .exe.
+    hiddenimports=['tkcalendar', 'babel.numbers', 'cv2', 'numpy', 'pyscreeze'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['pandas', 'numpy', 'cv2', 'scipy', 'matplotlib', 'pyarrow', 'psycopg2', 'psycopg', 'torch', 'sklearn', 'IPython', 'PyQt5', 'PyQt6', 'PySide2', 'PySide6', 'wx', 'notebook', 'pytest', 'sqlalchemy', 'pymupdf4llm', 'pymupdf_layout'],
+    excludes=['pandas', 'scipy', 'matplotlib', 'pyarrow', 'psycopg2', 'psycopg', 'torch', 'sklearn', 'IPython', 'PyQt5', 'PyQt6', 'PySide2', 'PySide6', 'wx', 'notebook', 'pytest', 'sqlalchemy', 'pymupdf4llm', 'pymupdf_layout'],
     noarchive=False,
     optimize=0,
 )

@@ -1,0 +1,9 @@
+# Dependensi runtime Automasi Nota.
+# Versi di bawah adalah versi yang dipakai saat .exe dibangun dan diuji.
+pyautogui==0.9.54
+opencv-python==5.0.0.93
+pymupdf==2.1
+tkcalendar==1.6.1
+
+# Hanya dibutuhkan untuk membangun .exe (AutomasiNota.spec).
+pyinstaller==6.22.3

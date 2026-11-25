@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import json
 import time
@@ -12,6 +13,15 @@ from tkinter import ttk, messagebox, filedialog
 import pyautogui
 from versi import __versi__
 from pembaruan import cek_versi_terbaru
+
+# pyautogui.locateOnScreen(confidence=...) hanya bekerja bila OpenCV terpasang.
+# Saat .exe dibangun, cv2/numpy wajib ikut dibundel (lihat AutomasiNota.spec).
+try:
+    import cv2  # noqa: F401  (dipakai tidak langsung oleh pyautogui)
+
+    OPENCV_TERSEDIA = True
+except Exception:
+    OPENCV_TERSEDIA = False
 
 # Konversi nota A4 -> kertas thermal (tab Bulk Print Thermal).
 try:
@@ -41,6 +51,33 @@ if getattr(sys, "frozen", False):
     FOLDER_APP = os.path.dirname(sys.executable)
 else:
     FOLDER_APP = os.path.dirname(os.path.abspath(__file__))
+
+
+# Paket yang versinya dicatat di log agar masalah di komputer pengguna mudah
+# ditelusuri. Nama kiri = nama paket pip, kanan = nama yang ditampilkan.
+PAKET_DIPANTAU = (
+    ("pyautogui", "PyAutoGUI"),
+    ("pymupdf", "PyMuPDF"),
+    ("opencv-python", "OpenCV"),
+    ("tkcalendar", "tkcalendar"),
+)
+
+
+def versi_paket(nama):
+    """Versi paket terpasang; 'tidak terpasang' bila tidak ditemukan."""
+    try:
+        from importlib.metadata import version
+
+        return version(nama)
+    except Exception:
+        return "tidak terpasang"
+
+
+def ringkasan_dependensi():
+    """Satu baris ringkasan versi paket penting untuk log."""
+    return ", ".join(
+        f"{label} {versi_paket(paket)}" for paket, label in PAKET_DIPANTAU
+    )
 
 
 def jalur_berkas(nama):
@@ -435,6 +472,13 @@ class AutoJasperApp:
 
         # Catat versi, lalu cek pembaruan di latar belakang (aman bila offline)
         self.log(f"Aplikasi versi {__versi__} dimulai")
+        self.log(f"[INFO] Dependensi: {ringkasan_dependensi()}")
+        if not OPENCV_TERSEDIA:
+            self.log(
+                "[PERINGATAN] OpenCV (cv2) tidak tersedia. Deteksi tombol "
+                "memakai pencocokan gambar persis, sehingga tombol bisa "
+                "tidak terdeteksi saat tampilan/tema berbeda."
+            )
         threading.Thread(target=self._cek_pembaruan, daemon=True).start()
 
     def _cek_pembaruan(self):
@@ -773,8 +817,10 @@ class AutoJasperApp:
         for akar, _, file in os.walk(folder):
             for nama in file:
                 rendah = nama.lower()
-                # Lewati PDF hasil konversi sendiri agar tidak diproses ulang.
-                if rendah.endswith(".pdf") and not rendah.endswith("_thermal.pdf"):
+                # Lewati PDF hasil konversi sendiri (termasuk akhiran _thermal_2,
+                # _thermal_3 dari nama yang bentrok) agar tidak diproses ulang.
+                hasil_sendiri = re.search(r"_thermal(_\d+)?\.pdf$", rendah)
+                if rendah.endswith(".pdf") and not hasil_sendiri:
                     daftar.append(os.path.join(akar, nama))
         self._tambah_ke_daftar(sorted(daftar))
 
@@ -994,6 +1040,7 @@ class AutoJasperApp:
         berhasil = 0
         gagal = 0
         gagal_cetak = 0
+        terpakai = set()  # cegah hasil konversi saling menimpa dalam satu batch
         try:
             for nomor, sumber in enumerate(daftar, 1):
                 if not self._thermal_aktif:
@@ -1005,7 +1052,9 @@ class AutoJasperApp:
                 tujuan_folder = folder or os.path.join(
                     os.path.dirname(sumber), "thermal"
                 )
-                tujuan = konversi_thermal.nama_hasil(sumber, tujuan_folder)
+                tujuan = konversi_thermal.nama_hasil(
+                    sumber, tujuan_folder, terpakai
+                )
 
                 # Mode tanpa file: konversi di memori -> langsung ke antrean cetak.
                 if not simpan:
@@ -1095,11 +1144,14 @@ class AutoJasperApp:
 
         folder = self.ent_folder_thermal.get().strip()
         tujuan = []
+        terpakai = set()
         for sumber in daftar:
             folder_tujuan = folder or os.path.join(
                 os.path.dirname(sumber), "thermal"
             )
-            tujuan.append(konversi_thermal.nama_hasil(sumber, folder_tujuan))
+            tujuan.append(
+                konversi_thermal.nama_hasil(sumber, folder_tujuan, terpakai)
+            )
 
         if not any(os.path.exists(path) for path in tujuan):
             messagebox.showwarning(
@@ -1487,11 +1539,12 @@ class AutoJasperApp:
             1, ambil_angka(self.pengaturan, "percobaan_deteksi", 3, int)
         )
 
+        # Tanpa OpenCV, argumen confidence membuat pencarian selalu error.
+        opsi = {"confidence": confidence} if OPENCV_TERSEDIA else {}
+
         for i in range(percobaan):
             try:
-                lokasi = pyautogui.locateOnScreen(
-                    nama_gambar, confidence=confidence
-                )
+                lokasi = pyautogui.locateOnScreen(nama_gambar, **opsi)
                 if lokasi:
                     return lokasi
             except Exception as e:
@@ -1640,18 +1693,37 @@ class AutoJasperApp:
             pyautogui.press('enter')
             time.sleep(0.5 * self.get_delay_multiplier())
 
-    def verifikasi_pdf(self, nama_file_saja):
-        """Memastikan berkas PDF benar-benar tersimpan di folder tujuan."""
+    def stempel_pdf(self, nama_file_saja):
+        """Ukuran + waktu ubah berkas PDF tujuan (None bila belum ada)."""
+        folder = str(self.pengaturan.get("folder_pdf", "") or "").strip()
+        if not folder:
+            return None
+        jalur = os.path.join(os.path.expanduser(folder), f"{nama_file_saja}.pdf")
+        try:
+            info = os.stat(jalur)
+            return (info.st_size, info.st_mtime_ns)
+        except OSError:
+            return None
+
+    def verifikasi_pdf(self, nama_file_saja, stempel_awal=None):
+        """Memastikan PDF tujuan benar-benar baru tersimpan.
+
+        Keberadaan berkas saja tidak cukup: bila percobaan sebelumnya sempat
+        membuat berkas, penyimpanan yang gagal akan tampak berhasil. Karena itu
+        berkas harus valid dan (bila `stempel_awal` diberikan) berubah ukuran
+        atau waktu ubahnya dibanding sebelum proses.
+        """
         if not self.pengaturan.get("verifikasi_file", True):
             return True
         folder = str(self.pengaturan.get("folder_pdf", "") or "").strip()
         if not folder:
             return True  # folder belum diisi -> tidak bisa diverifikasi
-        jalur = os.path.join(os.path.expanduser(folder), f"{nama_file_saja}.pdf")
-        try:
-            return os.path.isfile(jalur) and os.path.getsize(jalur) > 0
-        except OSError:
+        stempel_akhir = self.stempel_pdf(nama_file_saja)
+        if not stempel_akhir or stempel_akhir[0] <= 0:
             return False
+        if stempel_awal is not None and stempel_akhir == stempel_awal:
+            return False  # berkas lama, tidak ikut tertulis ulang
+        return True
 
     def bersihkan_dialog(self):
         """Menutup dialog sisa agar percobaan ulang mulai dari kondisi bersih.
@@ -1764,6 +1836,8 @@ class AutoJasperApp:
         """
         pyautogui.PAUSE = 0.2 * mult  # Jeda aksi internal pyautogui
         cek = self.cek_jendela_aktif()
+        # Catat kondisi berkas sebelum proses untuk mendeteksi PDF basi.
+        stempel_awal = self.stempel_pdf(nama_file_saja)
         judul_awal = judul_jendela_aktif() if cek else ""
         if judul_awal:
             self._judul_aplikasi = judul_awal
@@ -1886,11 +1960,12 @@ class AutoJasperApp:
                 self.simpan_screenshot_debug("preview_macet")
                 return False
 
-        # 11. Verifikasi berkas benar-benar tersimpan
-        if not self.verifikasi_pdf(nama_file_saja):
+        # 11. Verifikasi berkas benar-benar tersimpan (bukan berkas lama)
+        if not self.verifikasi_pdf(nama_file_saja, stempel_awal):
             self.log(
-                f"[GAGAL] File '{nama_file_saja}.pdf' tidak ditemukan di "
-                "folder tujuan."
+                f"[GAGAL] File '{nama_file_saja}.pdf' tidak ditemukan atau "
+                "tidak diperbarui di folder tujuan (kemungkinan masih file "
+                "lama)."
             )
             self.simpan_screenshot_debug("file_hilang")
             return False
@@ -1944,22 +2019,21 @@ class AutoJasperApp:
         counter_transaksi = no_awal
         jumlah_diproses = 0
         halaman = 1
+        # Baris yang sudah dilewati pada halaman aktif. Saat resume di tengah
+        # halaman, posisi awal dihitung sekali dari nomor transaksi; setelah
+        # itu baris dihitung dari transaksi yang benar-benar diproses, bukan
+        # ditebak dari nomor transaksi.
+        baris_di_halaman = (counter_transaksi - 1) % self.transaksi_per_halaman
 
         while self.is_running and jumlah_diproses < jumlah_transaksi:
             self.log(f"=== Memproses Halaman {halaman} ===")
 
-            # Sisa baris pada halaman aktif, supaya klik NEXT tepat di akhir halaman
-            # (penting saat melanjutkan proses dari tengah halaman).
-            sisa_di_halaman = self.transaksi_per_halaman - (
-                (counter_transaksi - 1) % self.transaksi_per_halaman
-            )
-            item_di_halaman = min(
-                sisa_di_halaman, jumlah_transaksi - jumlah_diproses
-            )
-
-            for item in range(1, item_di_halaman + 1):
-                if not self.is_running:
-                    break
+            # Proses baris sampai halaman penuh atau rentang transaksi habis.
+            while (
+                self.is_running
+                and jumlah_diproses < jumlah_transaksi
+                and baris_di_halaman < self.transaksi_per_halaman
+            ):
 
                 # Ambil nilai terbaru slider kecepatan jika pengguna mengubahnya di tengah jalan
                 mult = self.get_delay_multiplier()
@@ -2005,6 +2079,7 @@ class AutoJasperApp:
 
                 counter_transaksi += 1
                 jumlah_diproses += 1
+                baris_di_halaman += 1
                 self.catat_progres(counter_transaksi - 1)
 
                 # Navigasi TAB 8x + DOWN 1x untuk pindah baris
@@ -2015,6 +2090,7 @@ class AutoJasperApp:
                 if not berhasil_next:
                     self.log("[STOP] Data pada tanggal terpilih sudah habis.")
                     break
+                baris_di_halaman = 0  # halaman baru dimulai dari baris pertama
 
             halaman += 1
 

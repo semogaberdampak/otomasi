@@ -149,16 +149,41 @@ BATAS_PPN = 0.870
 
 
 def _angka(teks):
-    """Mengubah '72.072' / '80,000' menjadi 72072 / 80000."""
+    """Mengubah teks angka nota menjadi angka (int bila bulat).
+
+    Mendukung pemisah ribuan '.' maupun ',' serta desimal ',' atau '.':
+    '72.072' -> 72072, '80,000' -> 80000, '12,5' -> 12.5.
+    """
     if teks is None:
         return None
-    bersih = re.sub(r"[^\d-]", "", str(teks))
-    if bersih in ("", "-"):
+    teks = str(teks).strip()
+    if not teks:
         return None
+    negatif = teks.lstrip().startswith("-")
+    angka = re.sub(r"[^\d.,]", "", teks)
+    if not angka or not angka.strip(".,"):
+        return None
+
+    if "." in angka and "," in angka:
+        # Keduanya ada: pemisah yang paling akhir adalah tanda desimal.
+        desimal = "." if angka.rfind(".") > angka.rfind(",") else ","
+        ribuan = "," if desimal == "." else "."
+        angka = angka.replace(ribuan, "").replace(desimal, ".")
+    elif "." in angka or "," in angka:
+        pemisah = "." if "." in angka else ","
+        bagian = angka.split(pemisah)
+        # Lebih dari satu pemisah atau tepat 3 digit di belakangnya = ribuan.
+        if len(bagian) > 2 or len(bagian[-1]) == 3:
+            angka = "".join(bagian)
+        else:
+            angka = ".".join(bagian)
     try:
-        return int(bersih)
+        nilai = float(angka)
     except ValueError:
         return None
+    if negatif:
+        nilai = -nilai
+    return int(nilai) if nilai == int(nilai) else nilai
 
 
 def _rupiah(nilai):
@@ -186,15 +211,26 @@ def _teks(kata):
 
 
 def _nilai_kolom(kata, lebar):
-    """Memisahkan kata satu baris item menjadi kolom-kolomnya."""
+    """Memisahkan kata satu baris item menjadi kolom-kolomnya.
+
+    Angka yang masih diikuti kata nama di sebelah kanannya (misalnya '80'
+    pada 'KERTAS A4 80 GR') dianggap bagian nama barang, bukan nilai kolom.
+    """
     kode, nama = "", []
     harga = qty = disc = ppn = sub = None
-    for w in kata:
+    for posisi, w in enumerate(kata):
         x1, teks = w[2], w[4]
         if x1 <= 0.13 * lebar:
             kode = teks
             continue
-        if not re.fullmatch(r"[\d.,]+", teks):
+        if not re.fullmatch(r"[-\d.,]+", teks):
+            nama.append(teks)
+            continue
+        # Angka di tengah nama barang: masih ada kata nama di kanannya.
+        if any(
+            not re.fullmatch(r"[-\d.,]+", lain[4]) and lain[0] > x1
+            for lain in kata[posisi + 1 :]
+        ):
             nama.append(teks)
             continue
         rasio = x1 / lebar
@@ -209,6 +245,21 @@ def _nilai_kolom(kata, lebar):
         else:
             sub = _angka(teks)
     return kode, " ".join(nama), harga, qty, disc, ppn, sub
+
+
+def _nominal_kanan(kata, lebar=0):
+    """Angka nominal paling kanan pada satu baris (total/bayar/kembali).
+
+    Angka di sisi kanan halaman lebih diprioritaskan; bila tidak ada, dipakai
+    angka paling kanan pada baris tersebut.
+    """
+    angka = [w for w in kata if re.fullmatch(r"[-\d.,]+", w[4])]
+    kandidat = (
+        [w for w in angka if lebar and w[0] >= 0.6 * lebar] or angka
+    )
+    if not kandidat:
+        return None
+    return _angka(kandidat[-1][4])
 
 
 def baca_nota(path):
@@ -325,8 +376,7 @@ def _baca_item(nota, baris, y_tabel, lebar):
         rendah = teks_awal.lower()
 
         if rendah.startswith(("total", "pembayaran", "bayar", "kembalian")):
-            nilai = [w for w in b["kata"] if w[0] >= 0.7 * lebar]
-            angka = _angka(_teks(nilai)) if nilai else None
+            angka = _nominal_kanan(b["kata"], lebar)
             if rendah.startswith("total"):
                 nota["total"] = angka
             elif rendah.startswith(("pembayaran", "bayar")):
@@ -704,7 +754,20 @@ def konversi_dan_cetak(path_masuk, pengaturan=None, printer=""):
     return nota, nama_printer
 
 
-def nama_hasil(path_masuk, folder_hasil):
-    """Nama file hasil konversi (suffix _thermal)."""
+def nama_hasil(path_masuk, folder_hasil, terpakai=None):
+    """Nama file hasil konversi (suffix _thermal).
+
+    `terpakai` adalah set path yang sudah dipakai dalam satu proses massal.
+    Bila dua PDF dari folder berbeda bernama sama, hasil kedua dan seterusnya
+    diberi akhiran _2, _3, ... supaya tidak saling menimpa.
+    """
     dasar = os.path.splitext(os.path.basename(path_masuk))[0]
-    return os.path.join(folder_hasil, f"{dasar}_thermal.pdf")
+    kandidat = os.path.join(folder_hasil, f"{dasar}_thermal.pdf")
+    if terpakai is None:
+        return kandidat
+    nomor = 1
+    while kandidat in terpakai:
+        nomor += 1
+        kandidat = os.path.join(folder_hasil, f"{dasar}_thermal_{nomor}.pdf")
+    terpakai.add(kandidat)
+    return kandidat
