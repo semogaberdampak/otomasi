@@ -27,10 +27,11 @@ opsi "Add Python to environment variables" ikut terpasang.
 
 1. Unduh `launch.bat` dari tautan berikut:
 
-   **https://github.com/semogaberdampak/otomasi/raw/main/launch.bat**
+   **https://github.com/semogaberdampak/otomasi/releases/latest/download/launch.bat**
 
-   Bila tautan tadi terbuka sebagai tulisan di browser, klik kanan tautannya
-   lalu pilih **Save link as...** dan simpan dengan nama `launch.bat`.
+   Tautan itu langsung mengunduh berkasnya. Bila browser malah menampilkan
+   isinya sebagai tulisan, klik kanan tautannya lalu pilih **Save link as...**
+   dan simpan dengan nama `launch.bat`.
    (Bila berkasnya dikirim lewat WhatsApp atau USB, tidak perlu mengunduh lagi.)
 2. Buat folder khusus, misalnya `D:\AutomasiNota`, lalu simpan `launch.bat`
    di dalam folder itu.

@@ -26,6 +26,8 @@ import zipfile
 from datetime import date
 from pathlib import Path
 
+from versi import REPO_GITHUB as REPO
+
 ROOT = Path(__file__).resolve().parent
 VERSI_PY = ROOT / "versi.py"
 CHANGELOG = ROOT / "CHANGELOG.md"
@@ -144,16 +146,20 @@ def main():
     print(f"Paket program dibuat: {zip_path.name} ({ukuran}).")
     if shutil.which("gh"):
         jalankan(
-            "gh", "release", "create", f"v{baru}", str(zip_path),
+            "gh", "release", "create", f"v{baru}",
+            str(zip_path), str(ROOT / "launch.bat"),
             "--title", f"v{baru}", "--notes", "\n".join(f"- {c}" for c in catatan),
         )
         print(f"Rilis v{baru} dipublikasikan di GitHub Releases.")
-        print("Pengguna cukup klik launch.bat untuk memperbarui.")
+        print(
+            "Pengguna mengunduh launch.bat dari "
+            f"https://github.com/{REPO}/releases/latest/download/launch.bat"
+        )
     else:
         print(
-            "GitHub CLI (gh) tidak ditemukan. Unggah "
-            f"{zip_path.name} secara manual ke GitHub > Releases > tag v{baru}, "
-            f"dengan nama aset persis {zip_path.name}."
+            "GitHub CLI (gh) tidak ditemukan. Unggah secara manual ke "
+            f"GitHub > Releases > tag v{baru}, dengan nama aset persis "
+            f"{zip_path.name} dan launch.bat."
         )
 
 
