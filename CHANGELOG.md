@@ -4,6 +4,9 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/) dan
 [Semantic Versioning](https://semver.org/lang/id/). Entri baru ditambahkan
 otomatis oleh `python rilis.py`.
 
+## [1.7.0] - 2026-12-04
+- Samakan hasil konversi PDF ke Excel dengan format kolom tetap pengguna
+
 ## [1.6.0] - 2026-12-04
 - Tambah rentang halaman konversi dan pilihan kolom Fisik di Input Konsi/Kredit
 - Rinci catatan rilis 1.5.0 untuk pengguna
