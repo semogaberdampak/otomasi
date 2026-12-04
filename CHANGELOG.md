@@ -4,6 +4,9 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/) dan
 [Semantic Versioning](https://semver.org/lang/id/). Entri baru ditambahkan
 otomatis oleh `python rilis.py`.
 
+## [1.4.1] - 2026-12-04
+- Deteksi tabel PDF bertingkat agar laporan tanpa garis tetap terbaca
+
 ## [1.4.0] - 2026-12-04
 - Tab **Pengaturan** kini punya **Konversi PDF ke Excel**: pilih satu atau
   beberapa berkas PDF, lalu simpan hasilnya sebagai `.xlsx`. Satu sheet per
