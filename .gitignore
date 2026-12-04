@@ -4,6 +4,15 @@ progres_automasi.json
 automasi.log
 debug_*.png
 
+# Hasil ekspor log (dibuat ulang lewat tombol EKSPOR LOG ke XLSX)
+log-xlsx/
+
+# Paket distribusi & sisa pembaruan (dibuat ulang oleh rilis.py / .bat)
+AutoNota.zip
+AutoNota-v*.zip
+_baru/
+siap-*.txt
+
 # Hasil build / cache
 __pycache__/
 *.pyc

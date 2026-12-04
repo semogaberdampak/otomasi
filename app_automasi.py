@@ -7,6 +7,8 @@ import queue
 import socket
 import ctypes
 import threading
+import contextlib
+from types import SimpleNamespace
 import tkinter as tk
 from datetime import datetime
 from tkinter import ttk, messagebox, filedialog
@@ -28,6 +30,24 @@ try:
     import konversi_thermal
 except Exception:  # pymupdf belum terpasang
     konversi_thermal = None
+
+# Input stok opname konsinyasi (dulu aplikasi terpisah di input-SO.zip).
+try:
+    import isi_stok_opname
+except Exception:  # file pendamping tidak ditemukan
+    isi_stok_opname = None
+
+# Input lewat form Input Kredit (duplikat isi_stok_opname.py, alur produk beda).
+try:
+    import isi_input_kredit
+except Exception:  # file pendamping tidak ditemukan
+    isi_input_kredit = None
+
+# Ekspor log CSV hasil input (konsi/kredit) menjadi file Excel.
+try:
+    import log_x_xlsx
+except Exception:  # file pendamping tidak ditemukan
+    log_x_xlsx = None
 
 # Import DateEntry dari library tkcalendar
 try:
@@ -435,6 +455,30 @@ def muat_pengaturan():
     return pengaturan
 
 
+class _PenulisKeLog:
+    """Objek mirip file untuk menangkap keluaran skrip baris per baris.
+
+    Setiap baris diteruskan ke UI lewat antrean agar thread pekerja tidak
+    menyentuh Tkinter secara langsung.
+    """
+
+    def __init__(self, kirim):
+        self._kirim = kirim
+        self._sisa = ""
+
+    def write(self, teks):
+        self._sisa += teks
+        while "\n" in self._sisa:
+            baris, self._sisa = self._sisa.split("\n", 1)
+            self._kirim(baris + "\n")
+        return len(teks)
+
+    def flush(self):
+        if self._sisa:
+            self._kirim(self._sisa)
+            self._sisa = ""
+
+
 class AutoJasperApp:
     def __init__(self, root):
         self.root = root
@@ -675,9 +719,20 @@ class AutoJasperApp:
         # Tab kedua: konversi + cetak massal ke kertas thermal
         self.create_tab_thermal()
 
-        # Dua tab baru masih berupa placeholder
-        self.create_tab_placeholder(" Rekap Laporan ", "Rekap Laporan")
-        self.create_tab_placeholder(" Pengaturan Lanjutan ", "Pengaturan Lanjutan")
+        # Tab input stok opname konsinyasi (dulu aplikasi di input-SO.zip)
+        self.create_tab_input_konsi()
+
+        # Tab input lewat form Input Kredit
+        self.create_tab_input_kredit()
+
+        # Footer versi: nomor versi naik setiap ada pembaruan (lihat versi.py
+        # dan CHANGELOG.md; `python rilis.py patch|minor|major`).
+        ttk.Label(
+            self.root,
+            text=f"Versi {__versi__}",
+            foreground="#777777",
+            anchor="e",
+        ).pack(fill="x", padx=12, pady=(0, 6))
 
     def create_tab_placeholder(self, judul_tab, judul_isi):
         """Membuat tab kosong sebagai penanda fitur yang belum tersedia."""
@@ -691,6 +746,777 @@ class AutoJasperApp:
             text="Tab ini masih kosong dan akan diisi pada pembaruan berikutnya.",
             foreground="#777777",
         ).pack()
+
+    # ------------------------------------------------------------------
+    # TAB INPUT KONSI (STOK OPNAME KONSINYASI)
+    # ------------------------------------------------------------------
+    def create_tab_input_konsi(self):
+        """Tab input konsi: jalankan otomasi isi_stok_opname.py.
+
+        Tombol mulai terkunci sampai pengguna menyematkan file xlsx
+        (sheet 'Stok Opname'). Log dan folder debug disimpan di folder yang
+        sama dengan file xlsx tersebut agar progres bisa dilanjutkan.
+        """
+        self.tab_konsi = ttk.Frame(self.notebook)
+        self.notebook.add(self.tab_konsi, text=" Input Konsi ")
+
+        self._konsi_aktif = False
+        self._konsi_terputus = False
+
+        if isi_stok_opname is None:
+            ttk.Label(
+                self.tab_konsi,
+                text=(
+                    "File 'isi_stok_opname.py' tidak ditemukan.\n\n"
+                    "Letakkan file itu di folder aplikasi ini."
+                ),
+                justify="left",
+                padding=15,
+            ).pack(anchor="w")
+            return
+
+        ttk.Label(
+            self.tab_konsi,
+            text=(
+                "Sematkan file xlsx stok opname (sheet 'Stok Opname') lebih dulu. "
+                "Skrip TIDAK menekan SIMPAN: periksa tabel di aplikasi Java, "
+                "lalu simpan sendiri."
+            ),
+            wraplength=500,
+            justify="left",
+            padding=(12, 8, 12, 2),
+        ).pack(anchor="w")
+
+        form = ttk.LabelFrame(self.tab_konsi, text=" File XLSX (wajib) ", padding=8)
+        form.pack(fill="x", padx=12, pady=6)
+
+        self.var_konsi_xlsx = tk.StringVar()
+        self.ent_konsi_xlsx = ttk.Entry(
+            form, textvariable=self.var_konsi_xlsx, state="readonly"
+        )
+        self.ent_konsi_xlsx.pack(side="left", fill="x", expand=True)
+        self.btn_konsi_pilih = ttk.Button(
+            form, text="Pilih XLSX...", command=self._pilih_xlsx_konsi
+        )
+        self.btn_konsi_pilih.pack(side="left", padx=(6, 0))
+
+        opsi = ttk.Frame(self.tab_konsi)
+        opsi.pack(fill="x", padx=12, pady=(0, 2))
+        ttk.Label(opsi, text="Kode:").pack(side="left")
+        self.cmb_konsi_kode = ttk.Combobox(opsi, state="disabled", width=8)
+        self.cmb_konsi_kode.pack(side="left", padx=6)
+
+        ttk.Label(opsi, text="Uji coba baris:").pack(side="left", padx=(10, 0))
+        self.ent_konsi_limit = ttk.Entry(opsi, width=6, state="disabled")
+        self.ent_konsi_limit.insert(0, "0")
+        self.ent_konsi_limit.pack(side="left", padx=6)
+
+        self.btn_konsi = tk.Button(
+            opsi,
+            text="MULAI INPUT",
+            bg="#2ecc71",
+            fg="white",
+            font=("Helvetica", 9, "bold"),
+            state="disabled",
+            command=self.mulai_input_konsi,
+        )
+        self.btn_konsi.pack(side="right")
+
+        # Proses ulang: log hanya catatan, bukan keputusan final. Bila tabel di
+        # aplikasi Java belum disimpan/diulang, baris yang sudah OK perlu diinput
+        # lagi -- centang ini agar status OK di log diabaikan.
+        self.var_konsi_ulang = tk.BooleanVar(value=False)
+        self.chk_konsi_ulang = ttk.Checkbutton(
+            self.tab_konsi,
+            text="Proses ulang semua baris (abaikan status OK di log)",
+            variable=self.var_konsi_ulang,
+        )
+        self.chk_konsi_ulang.pack(anchor="w", padx=12, pady=(2, 0))
+
+        aksi = ttk.Frame(self.tab_konsi)
+        aksi.pack(fill="x", padx=12, pady=(4, 2))
+
+        self.btn_konsi_stop = tk.Button(
+            aksi,
+            text="HENTIKAN",
+            bg="#e74c3c",
+            fg="white",
+            font=("Helvetica", 9, "bold"),
+            state="disabled",
+            command=self.hentikan_input_konsi,
+        )
+        self.btn_konsi_stop.pack(side="left")
+
+        self.btn_konsi_lanjut = ttk.Button(
+            aksi,
+            text="LANJUTKAN",
+            state="disabled",
+            command=self.lanjutkan_input_konsi,
+        )
+        self.btn_konsi_lanjut.pack(side="left", padx=(6, 0))
+
+        self.btn_konsi_ekspor = ttk.Button(
+            aksi,
+            text="EKSPOR LOG ke XLSX",
+            command=self.ekspor_log_konsi,
+        )
+        self.btn_konsi_ekspor.pack(side="right")
+
+        self.lbl_konsi_status = ttk.Label(aksi, text="Siap.", foreground="#777777")
+        self.lbl_konsi_status.pack(side="left", padx=(10, 0))
+
+        ttk.Label(
+            self.tab_konsi,
+            text=(
+                "Klik sel 'Kode Prod' di baris kosong pertama aplikasi Java. "
+                "Hitung mundur 8 detik lalu berjalan. Darurat: gerakkan mouse "
+                "ke pojok kiri-atas layar."
+            ),
+            wraplength=500,
+            justify="left",
+            foreground="#777777",
+            padding=(12, 4),
+        ).pack(anchor="w")
+
+        hasil_frame = ttk.LabelFrame(self.tab_konsi, text=" Hasil ", padding=8)
+        hasil_frame.pack(fill="both", expand=True, padx=12, pady=(4, 10))
+
+        self.txt_konsi = tk.Text(
+            hasil_frame, height=10, state="disabled", font=("Consolas", 8)
+        )
+        scroll = ttk.Scrollbar(
+            hasil_frame, orient="vertical", command=self.txt_konsi.yview
+        )
+        self.txt_konsi.config(yscrollcommand=scroll.set)
+        self.txt_konsi.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+
+    def _tulis_konsi(self, pesan):
+        """Menambahkan teks ke kotak hasil tab Input Konsi (thread UI)."""
+        self.txt_konsi.config(state="normal")
+        self.txt_konsi.insert(tk.END, pesan)
+        self.txt_konsi.see(tk.END)
+        self.txt_konsi.config(state="disabled")
+
+    def _pilih_xlsx_konsi(self):
+        """Meminta pengguna menyematkan file xlsx, lalu membaca daftar kode."""
+        path = filedialog.askopenfilename(
+            title="Pilih file xlsx stok opname",
+            filetypes=[("File Excel", "*.xlsx")],
+        )
+        if not path:
+            return
+        try:
+            baris = isi_stok_opname.baca_excel(path, "")
+        except Exception as e:
+            messagebox.showerror(
+                "Gagal Membaca XLSX", f"File tidak bisa dibaca:\n{e}"
+            )
+            return
+
+        kode = sorted(
+            {
+                r["id"][4:6].upper()
+                for r in baris
+                if len(r["id"]) >= 6 and r["id"][4:6].strip()
+            }
+        )
+        if not kode:
+            messagebox.showerror(
+                "XLSX Kosong",
+                "Tidak ada baris ber-Total yang bisa diinput di file ini.",
+            )
+            return
+
+        self.var_konsi_xlsx.set(path)
+        self.cmb_konsi_kode.config(values=kode, state="readonly")
+        self.cmb_konsi_kode.set(kode[0])
+        self.ent_konsi_limit.config(state="normal")
+        self.btn_konsi.config(state="normal")
+        self._tulis_konsi(
+            f"File dipilih: {path}\n"
+            f"{len(baris)} baris ber-Total; kode: {', '.join(kode)}\n"
+        )
+
+    def mulai_input_konsi(self):
+        """Menjalankan otomasi input di thread pekerja agar GUI tidak membeku."""
+        if self._konsi_aktif:
+            return
+        if getattr(self, "_kredit_aktif", False):
+            messagebox.showwarning(
+                "Sedang Berjalan",
+                "Input Kredit sedang berjalan. Selesaikan/hentikan dulu sebelum input konsi.",
+            )
+            return
+        path = self.var_konsi_xlsx.get().strip()
+        if not path or not os.path.isfile(path):
+            messagebox.showwarning(
+                "File XLSX", "Sematkan file xlsx terlebih dahulu."
+            )
+            return
+
+        kode = self.cmb_konsi_kode.get().strip().upper()
+        if not kode:
+            messagebox.showwarning("Kode", "Pilih kode kategori terlebih dahulu.")
+            return
+
+        try:
+            limit = max(0, int(self.ent_konsi_limit.get().strip() or "0"))
+        except ValueError:
+            messagebox.showwarning(
+                "Uji Coba Baris", "Isi uji coba baris dengan angka (0 = semua)."
+            )
+            return
+
+        self._konsi_aktif = True
+        self._konsi_terputus = False
+        self._atur_tombol_konsi(True)
+        ulang = bool(self.var_konsi_ulang.get())
+        self.lbl_konsi_status.config(text="Berjalan...")
+        threading.Thread(
+            target=self._kerjakan_input_konsi,
+            args=(path, kode, limit, ulang),
+            daemon=True,
+        ).start()
+
+    def _kerjakan_input_konsi(self, path, kode, limit, ulang=False):
+        """Thread pekerja: jalankan isi_stok_opname.py untuk satu kode."""
+        folder = os.path.dirname(os.path.abspath(path))
+        penulis = _PenulisKeLog(
+            lambda teks: self._ui_queue.put(
+                lambda t=teks: self._tulis_konsi(t)
+            )
+        )
+        folder_lama = isi_stok_opname.FOLDER_KERJA
+        isi_stok_opname.FOLDER_KERJA = folder
+        isi_stok_opname.DIMINTA_BERHENTI = False
+        selesai_semua = False
+        try:
+            with contextlib.redirect_stdout(penulis):
+                isi_stok_opname.pisahkan_log_lama()
+                log_file = isi_stok_opname.log_untuk(kode)
+                semua = isi_stok_opname.baca_excel(path, kode)
+                selesai = isi_stok_opname.sudah_ok(log_file)
+                sudah = len(selesai & {r["id"] for r in semua})
+                todo = (
+                    list(semua)
+                    if ulang
+                    else [r for r in semua if r["id"] not in selesai]
+                )
+                if limit:
+                    todo = todo[:limit]
+
+                print(f"Versi aplikasi {__versi__}")
+                print(
+                    f"Kode {kode}: {len(semua)} baris punya Total, "
+                    f"{sudah} sudah OK di log, {len(todo)} akan diproses "
+                    + ("(proses ulang: status OK diabaikan)." if ulang else ".")
+                )
+                print(f"Log kode ini: {log_file}")
+                if not todo:
+                    if semua:
+                        print(
+                            "Tidak ada baris yang perlu diproses: semua baris "
+                            "sudah OK di log. Centang 'Proses ulang semua baris' "
+                            "lalu tekan MULAI INPUT lagi bila ingin input ulang."
+                        )
+                    else:
+                        print(f"Tidak ada baris ber-Total untuk kode {kode}.")
+                    return
+
+                isi_stok_opname.init_gui(None)
+                print(
+                    "Klik sel 'Kode Prod' di BARIS KOSONG pertama pada "
+                    "aplikasi Java. Mouse ke pojok kiri-atas = berhenti."
+                )
+                for s in range(isi_stok_opname.COUNTDOWN_DETIK, 0, -1):
+                    isi_stok_opname.cek_berhenti()
+                    print(f"Mulai dalam {s} detik...")
+                    time.sleep(1)
+
+                args = SimpleNamespace(
+                    verifikasi_tabel=False, no_cek_fisik=False
+                )
+                for i, rec in enumerate(todo, 1):
+                    print(f"[{i}/{len(todo)}] {rec['id']}  {rec['nama']}  -> {rec['total']}")
+                    isi_stok_opname.proses(rec, i, args, log_file)
+                selesai_semua = True
+                print("\nSelesai. Periksa tabel, lalu tekan SIMPAN secara manual.")
+        except SystemExit as e:
+            penulis.write(f"\n[GAGAL] Persiapan berhenti (kode {e.code}).\n")
+        except Exception as e:
+            if type(e).__name__ == "FailSafeException":
+                penulis.write(
+                    "\nDihentikan lewat fail-safe (mouse di pojok kiri-atas layar).\n"
+                )
+            elif type(e).__name__ == "Berhenti":
+                penulis.write(f"\n[BERHENTI] {e}\n")
+            else:
+                penulis.write(f"\n[GAGAL] {type(e).__name__}: {e}\n")
+        finally:
+            isi_stok_opname.FOLDER_KERJA = folder_lama
+            penulis.flush()
+            self._ui_queue.put(lambda ok=selesai_semua: self._selesai_input_konsi(ok))
+
+    def _atur_tombol_konsi(self, aktif):
+        """Mengatur tombol tab Input Konsi saat berjalan/selesai."""
+        kondisi = "disabled" if aktif else "normal"
+        self.btn_konsi.config(
+            state=kondisi, text="BERJALAN..." if aktif else "MULAI INPUT"
+        )
+        self.btn_konsi_pilih.config(state=kondisi)
+        self.cmb_konsi_kode.config(state="disabled" if aktif else "readonly")
+        self.ent_konsi_limit.config(state=kondisi)
+        self.chk_konsi_ulang.config(state=kondisi)
+        self.btn_konsi_stop.config(state="normal" if aktif else "disabled")
+        self.btn_konsi_lanjut.config(
+            state="normal" if (not aktif and self._konsi_terputus) else "disabled"
+        )
+
+    def hentikan_input_konsi(self):
+        """Meminta otomasi konsi berhenti pada langkah aman berikutnya."""
+        if not self._konsi_aktif or isi_stok_opname is None:
+            return
+        isi_stok_opname.DIMINTA_BERHENTI = True
+        self.btn_konsi_stop.config(state="disabled")
+        self.lbl_konsi_status.config(
+            text="Berhenti setelah langkah aman berikutnya..."
+        )
+        self._tulis_konsi(
+            "\n[STOP] Diminta berhenti. Proses berhenti pada langkah aman "
+            "berikutnya; baris yang sudah OK tetap tercatat di log.\n"
+        )
+
+    def lanjutkan_input_konsi(self):
+        """Melanjutkan input konsi dari progres log terakhir.
+
+        Baris yang sudah berstatus OK di log dilewati, jadi proses lanjut di
+        baris yang belum selesai (dipakai setelah HENTIKAN atau gagal).
+        """
+        self._konsi_terputus = False
+        self.mulai_input_konsi()
+
+    def ekspor_log_konsi(self):
+        """Ekspor log konsi kode terpilih menjadi xlsx (folder log-xlsx)."""
+        self._ekspor_log(
+            modul=isi_stok_opname,
+            path=self.var_konsi_xlsx.get().strip(),
+            kode=self.cmb_konsi_kode.get().strip().upper(),
+            tulis=self._tulis_konsi,
+            label=self.lbl_konsi_status,
+        )
+
+    def _ekspor_log(self, modul, path, kode, tulis, label):
+        """Tugas bersama tombol EKSPOR LOG (konsi & kredit)."""
+        if log_x_xlsx is None or modul is None:
+            messagebox.showerror(
+                "Ekspor Log", "File 'log_x_xlsx.py' tidak ditemukan."
+            )
+            return
+        if not path or not os.path.isfile(path):
+            messagebox.showwarning(
+                "Ekspor Log", "Sematkan file xlsx terlebih dahulu."
+            )
+            return
+        if not kode:
+            messagebox.showwarning(
+                "Ekspor Log", "Pilih kode kategori terlebih dahulu."
+            )
+            return
+
+        folder = os.path.dirname(os.path.abspath(path))
+        log_file = os.path.join(folder, os.path.basename(modul.log_untuk(kode)))
+        if not os.path.isfile(log_file):
+            tulis(f"Belum ada log untuk kode {kode}: {log_file}\n")
+            messagebox.showinfo(
+                "Ekspor Log",
+                f"Belum ada log untuk kode {kode}.\n\n{log_file}\n\n"
+                "Jalankan input dulu, lalu ekspor lagi.",
+            )
+            return
+        try:
+            tujuan = log_x_xlsx.ekspor(log_file)
+        except Exception as e:
+            messagebox.showerror(
+                "Gagal Ekspor Log", f"{type(e).__name__}: {e}"
+            )
+            return
+        tulis(f"Log kode {kode} diekspor ke XLSX: {tujuan}\n")
+        label.config(text="Log diekspor ke XLSX.")
+        messagebox.showinfo("Ekspor Log", f"File dibuat:\n{tujuan}")
+
+    def _selesai_input_konsi(self, selesai_semua=True):
+        self._konsi_aktif = False
+        self._konsi_terputus = not selesai_semua
+        self._atur_tombol_konsi(False)
+        if selesai_semua:
+            self.lbl_konsi_status.config(text="Selesai. Periksa tabel lalu SIMPAN manual.")
+        else:
+            self.lbl_konsi_status.config(
+                text="Terhenti. LANJUTKAN untuk meneruskan (baris OK dilewati)."
+            )
+
+    # ------------------------------------------------------------------
+    # TAB INPUT KREDIT
+    # ------------------------------------------------------------------
+    # Duplikat tab Input Konsi, tetapi memakai isi_input_kredit.py: alur input
+    # produknya beda dan log progresnya terpisah (log-hasil-kredit-<KODE>.csv).
+    def create_tab_input_kredit(self):
+        """Tab input kredit: jalankan otomasi isi_input_kredit.py."""
+        self.tab_kredit = ttk.Frame(self.notebook)
+        self.notebook.add(self.tab_kredit, text=" Input Kredit ")
+
+        self._kredit_aktif = False
+        self._kredit_terputus = False
+
+        if isi_input_kredit is None:
+            ttk.Label(
+                self.tab_kredit,
+                text=(
+                    "File 'isi_input_kredit.py' tidak ditemukan.\n\n"
+                    "Letakkan file itu di folder aplikasi ini."
+                ),
+                justify="left",
+                padding=15,
+            ).pack(anchor="w")
+            return
+
+        ttk.Label(
+            self.tab_kredit,
+            text=(
+                "Sematkan file xlsx lebih dulu (sheet 'Input Kredit'; bila tidak ada "
+                "dipakai sheet 'Stok Opname'). Log progres disimpan terpisah dari "
+                "Input Konsi. Skrip TIDAK menekan SIMPAN."
+            ),
+            wraplength=500,
+            justify="left",
+            padding=(12, 8, 12, 2),
+        ).pack(anchor="w")
+
+        form = ttk.LabelFrame(self.tab_kredit, text=" File XLSX (wajib) ", padding=8)
+        form.pack(fill="x", padx=12, pady=6)
+
+        self.var_kredit_xlsx = tk.StringVar()
+        self.ent_kredit_xlsx = ttk.Entry(
+            form, textvariable=self.var_kredit_xlsx, state="readonly"
+        )
+        self.ent_kredit_xlsx.pack(side="left", fill="x", expand=True)
+        self.btn_kredit_pilih = ttk.Button(
+            form, text="Pilih XLSX...", command=self._pilih_xlsx_kredit
+        )
+        self.btn_kredit_pilih.pack(side="left", padx=(6, 0))
+
+        opsi = ttk.Frame(self.tab_kredit)
+        opsi.pack(fill="x", padx=12, pady=(0, 2))
+        ttk.Label(opsi, text="Kode:").pack(side="left")
+        self.cmb_kredit_kode = ttk.Combobox(opsi, state="disabled", width=8)
+        self.cmb_kredit_kode.pack(side="left", padx=6)
+
+        ttk.Label(opsi, text="Uji coba baris:").pack(side="left", padx=(10, 0))
+        self.ent_kredit_limit = ttk.Entry(opsi, width=6, state="disabled")
+        self.ent_kredit_limit.insert(0, "0")
+        self.ent_kredit_limit.pack(side="left", padx=6)
+
+        self.btn_kredit = tk.Button(
+            opsi,
+            text="MULAI INPUT KREDIT",
+            bg="#2980b9",
+            fg="white",
+            font=("Helvetica", 9, "bold"),
+            state="disabled",
+            command=self.mulai_input_kredit,
+        )
+        self.btn_kredit.pack(side="right")
+
+        # Proses ulang: abaikan status OK di log kredit (lihat tab Input Konsi).
+        self.var_kredit_ulang = tk.BooleanVar(value=False)
+        self.chk_kredit_ulang = ttk.Checkbutton(
+            self.tab_kredit,
+            text="Proses ulang semua baris (abaikan status OK di log)",
+            variable=self.var_kredit_ulang,
+        )
+        self.chk_kredit_ulang.pack(anchor="w", padx=12, pady=(2, 0))
+
+        aksi = ttk.Frame(self.tab_kredit)
+        aksi.pack(fill="x", padx=12, pady=(4, 2))
+
+        self.btn_kredit_stop = tk.Button(
+            aksi,
+            text="HENTIKAN",
+            bg="#e74c3c",
+            fg="white",
+            font=("Helvetica", 9, "bold"),
+            state="disabled",
+            command=self.hentikan_input_kredit,
+        )
+        self.btn_kredit_stop.pack(side="left")
+
+        self.btn_kredit_lanjut = ttk.Button(
+            aksi,
+            text="LANJUTKAN",
+            state="disabled",
+            command=self.lanjutkan_input_kredit,
+        )
+        self.btn_kredit_lanjut.pack(side="left", padx=(6, 0))
+
+        self.btn_kredit_ekspor = ttk.Button(
+            aksi,
+            text="EKSPOR LOG ke XLSX",
+            command=self.ekspor_log_kredit,
+        )
+        self.btn_kredit_ekspor.pack(side="right")
+
+        self.lbl_kredit_status = ttk.Label(aksi, text="Siap.", foreground="#777777")
+        self.lbl_kredit_status.pack(side="left", padx=(10, 0))
+
+        ttk.Label(
+            self.tab_kredit,
+            text=(
+                "Klik sel 'Kode Prod' di baris kosong pertama jendela STOK "
+                "OPNAME (form input kredit) pada aplikasi Java. Hitung mundur "
+                "8 detik lalu berjalan. Darurat: gerakkan mouse ke pojok "
+                "kiri-atas layar."
+            ),
+            wraplength=500,
+            justify="left",
+            foreground="#777777",
+            padding=(12, 4),
+        ).pack(anchor="w")
+
+        hasil_frame = ttk.LabelFrame(self.tab_kredit, text=" Hasil ", padding=8)
+        hasil_frame.pack(fill="both", expand=True, padx=12, pady=(4, 10))
+
+        self.txt_kredit = tk.Text(
+            hasil_frame, height=10, state="disabled", font=("Consolas", 8)
+        )
+        scroll = ttk.Scrollbar(
+            hasil_frame, orient="vertical", command=self.txt_kredit.yview
+        )
+        self.txt_kredit.config(yscrollcommand=scroll.set)
+        self.txt_kredit.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+
+    def _tulis_kredit(self, pesan):
+        """Menambahkan teks ke kotak hasil tab Input Kredit (thread UI)."""
+        self.txt_kredit.config(state="normal")
+        self.txt_kredit.insert(tk.END, pesan)
+        self.txt_kredit.see(tk.END)
+        self.txt_kredit.config(state="disabled")
+
+    def _pilih_xlsx_kredit(self):
+        """Meminta pengguna menyematkan file xlsx, lalu membaca daftar kode."""
+        path = filedialog.askopenfilename(
+            title="Pilih file xlsx untuk input kredit",
+            filetypes=[("File Excel", "*.xlsx")],
+        )
+        if not path:
+            return
+        try:
+            baris = isi_input_kredit.baca_excel(path, "")
+        except Exception as e:
+            messagebox.showerror(
+                "Gagal Membaca XLSX", f"File tidak bisa dibaca:\n{e}"
+            )
+            return
+
+        kode = sorted(
+            {
+                r["id"][4:6].upper()
+                for r in baris
+                if len(r["id"]) >= 6 and r["id"][4:6].strip()
+            }
+        )
+        if not kode:
+            messagebox.showerror(
+                "XLSX Kosong",
+                "Tidak ada baris ber-Total yang bisa diinput di file ini.",
+            )
+            return
+
+        self.var_kredit_xlsx.set(path)
+        self.cmb_kredit_kode.config(values=kode, state="readonly")
+        self.cmb_kredit_kode.set(kode[0])
+        self.ent_kredit_limit.config(state="normal")
+        self.btn_kredit.config(state="normal")
+        self._tulis_kredit(
+            f"File dipilih: {path}\n"
+            f"{len(baris)} baris ber-Total; kode: {', '.join(kode)}\n"
+        )
+
+    def mulai_input_kredit(self):
+        """Menjalankan otomasi input kredit di thread pekerja."""
+        if self._kredit_aktif:
+            return
+        if getattr(self, "_konsi_aktif", False):
+            messagebox.showwarning(
+                "Sedang Berjalan",
+                "Input Konsi sedang berjalan. Selesaikan/hentikan dulu sebelum input kredit.",
+            )
+            return
+        path = self.var_kredit_xlsx.get().strip()
+        if not path or not os.path.isfile(path):
+            messagebox.showwarning(
+                "File XLSX", "Sematkan file xlsx terlebih dahulu."
+            )
+            return
+
+        kode = self.cmb_kredit_kode.get().strip().upper()
+        if not kode:
+            messagebox.showwarning("Kode", "Pilih kode kategori terlebih dahulu.")
+            return
+
+        try:
+            limit = max(0, int(self.ent_kredit_limit.get().strip() or "0"))
+        except ValueError:
+            messagebox.showwarning(
+                "Uji Coba Baris", "Isi uji coba baris dengan angka (0 = semua)."
+            )
+            return
+
+        self._kredit_aktif = True
+        self._kredit_terputus = False
+        self._atur_tombol_kredit(True)
+        ulang = bool(self.var_kredit_ulang.get())
+        self.lbl_kredit_status.config(text="Berjalan...")
+        threading.Thread(
+            target=self._kerjakan_input_kredit,
+            args=(path, kode, limit, ulang),
+            daemon=True,
+        ).start()
+
+    def _kerjakan_input_kredit(self, path, kode, limit, ulang=False):
+        """Thread pekerja: jalankan isi_input_kredit.py untuk satu kode."""
+        folder = os.path.dirname(os.path.abspath(path))
+        penulis = _PenulisKeLog(
+            lambda teks: self._ui_queue.put(
+                lambda t=teks: self._tulis_kredit(t)
+            )
+        )
+        folder_lama = isi_input_kredit.FOLDER_KERJA
+        isi_input_kredit.FOLDER_KERJA = folder
+        isi_input_kredit.DIMINTA_BERHENTI = False
+        selesai_semua = False
+        try:
+            with contextlib.redirect_stdout(penulis):
+                log_file = isi_input_kredit.log_untuk(kode)
+                semua = isi_input_kredit.baca_excel(path, kode)
+                selesai = isi_input_kredit.sudah_ok(log_file)
+                sudah = len(selesai & {r["id"] for r in semua})
+                todo = (
+                    list(semua)
+                    if ulang
+                    else [r for r in semua if r["id"] not in selesai]
+                )
+                if limit:
+                    todo = todo[:limit]
+
+                print(f"Versi aplikasi {__versi__}")
+                print(
+                    f"Kode {kode}: {len(semua)} baris punya Total, "
+                    f"{sudah} sudah OK di log kredit, {len(todo)} akan diproses "
+                    + ("(proses ulang: status OK diabaikan)." if ulang else ".")
+                )
+                print(f"Log kredit kode ini: {log_file}")
+                if not todo:
+                    if semua:
+                        print(
+                            "Tidak ada baris yang perlu diproses: semua baris "
+                            "sudah OK di log. Centang 'Proses ulang semua baris' "
+                            "lalu tekan MULAI INPUT KREDIT lagi bila ingin input "
+                            "ulang."
+                        )
+                    else:
+                        print(f"Tidak ada baris ber-Total untuk kode {kode}.")
+                    return
+
+                isi_input_kredit.init_gui(None)
+                print(
+                    "Klik sel 'Kode Prod' di BARIS KOSONG pertama jendela STOK "
+                    "OPNAME. Mouse ke pojok kiri-atas = berhenti."
+                )
+                for s in range(isi_input_kredit.COUNTDOWN_DETIK, 0, -1):
+                    isi_input_kredit.cek_berhenti()
+                    print(f"Mulai dalam {s} detik...")
+                    time.sleep(1)
+
+                args = SimpleNamespace(
+                    verifikasi_tabel=False, no_cek_fisik=False
+                )
+                for i, rec in enumerate(todo, 1):
+                    print(f"[{i}/{len(todo)}] {rec['id']}  {rec['nama']}  -> {rec['total']}")
+                    isi_input_kredit.proses(rec, i, args, log_file)
+                selesai_semua = True
+                print("\nSelesai. Periksa tabel, lalu tekan SIMPAN secara manual.")
+        except SystemExit as e:
+            penulis.write(f"\n[GAGAL] Persiapan berhenti (kode {e.code}).\n")
+        except Exception as e:
+            if type(e).__name__ == "FailSafeException":
+                penulis.write(
+                    "\nDihentikan lewat fail-safe (mouse di pojok kiri-atas layar).\n"
+                )
+            elif type(e).__name__ == "Berhenti":
+                penulis.write(f"\n[BERHENTI] {e}\n")
+            else:
+                penulis.write(f"\n[GAGAL] {type(e).__name__}: {e}\n")
+        finally:
+            isi_input_kredit.FOLDER_KERJA = folder_lama
+            penulis.flush()
+            self._ui_queue.put(lambda ok=selesai_semua: self._selesai_input_kredit(ok))
+
+    def _atur_tombol_kredit(self, aktif):
+        """Mengatur tombol tab Input Kredit saat berjalan/selesai."""
+        kondisi = "disabled" if aktif else "normal"
+        self.btn_kredit.config(
+            state=kondisi, text="BERJALAN..." if aktif else "MULAI INPUT KREDIT"
+        )
+        self.btn_kredit_pilih.config(state=kondisi)
+        self.cmb_kredit_kode.config(state="disabled" if aktif else "readonly")
+        self.ent_kredit_limit.config(state=kondisi)
+        self.chk_kredit_ulang.config(state=kondisi)
+        self.btn_kredit_stop.config(state="normal" if aktif else "disabled")
+        self.btn_kredit_lanjut.config(
+            state="normal" if (not aktif and self._kredit_terputus) else "disabled"
+        )
+
+    def hentikan_input_kredit(self):
+        """Meminta otomasi kredit berhenti pada langkah aman berikutnya."""
+        if not self._kredit_aktif or isi_input_kredit is None:
+            return
+        isi_input_kredit.DIMINTA_BERHENTI = True
+        self.btn_kredit_stop.config(state="disabled")
+        self.lbl_kredit_status.config(
+            text="Berhenti setelah langkah aman berikutnya..."
+        )
+        self._tulis_kredit(
+            "\n[STOP] Diminta berhenti. Proses berhenti pada langkah aman "
+            "berikutnya; baris yang sudah OK tetap tercatat di log.\n"
+        )
+
+    def lanjutkan_input_kredit(self):
+        """Melanjutkan input kredit dari progres log terakhir (baris OK dilewati)."""
+        self._kredit_terputus = False
+        self.mulai_input_kredit()
+
+    def ekspor_log_kredit(self):
+        """Ekspor log kredit kode terpilih menjadi xlsx (folder log-xlsx)."""
+        self._ekspor_log(
+            modul=isi_input_kredit,
+            path=self.var_kredit_xlsx.get().strip(),
+            kode=self.cmb_kredit_kode.get().strip().upper(),
+            tulis=self._tulis_kredit,
+            label=self.lbl_kredit_status,
+        )
+
+    def _selesai_input_kredit(self, selesai_semua=True):
+        self._kredit_aktif = False
+        self._kredit_terputus = not selesai_semua
+        self._atur_tombol_kredit(False)
+        if selesai_semua:
+            self.lbl_kredit_status.config(text="Selesai. Periksa tabel lalu SIMPAN manual.")
+        else:
+            self.lbl_kredit_status.config(
+                text="Terhenti. LANJUTKAN untuk meneruskan (baris OK dilewati)."
+            )
 
     # ------------------------------------------------------------------
     # TAB BULK PRINT THERMAL
@@ -2331,12 +3157,46 @@ class AutoJasperApp:
         self.hentikan_proses()
 
 
+def ambil_kunci_instance(nama="AutomasiNota_InstanceLock"):
+    """Ambil kunci single-instance.
+
+    Windows: pakai named mutex. Jangan pakai bind port TCP karena Windows bisa
+    mereservasi rentang port (Hyper-V/WinNAT), sehingga bind gagal dengan akses
+    ditolak dan aplikasi salah mengira ada instance lain yang berjalan.
+
+    Return handle kunci, atau None bila instance lain sudah memegang kunci.
+    """
+    if os.name == "nt":
+        ERROR_ALREADY_EXISTS = 183
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        buat_mutex = kernel32.CreateMutexW
+        buat_mutex.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+        buat_mutex.restype = ctypes.c_void_p
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_bool
+
+        handle = buat_mutex(None, False, nama)
+        if not handle:
+            # Tidak bisa membuat mutex: jangan blokir aplikasi.
+            return object()
+        if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+            kernel32.CloseHandle(handle)
+            return None
+        return handle
+
+    kunci = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        kunci.bind(("127.0.0.1", 47653))
+    except OSError:
+        kunci.close()
+        return None
+    return kunci
+
+
 if __name__ == "__main__":
     # Cegah dua instance berjalan bersamaan (bisa saling menimpa ketikan/klik).
-    kunci_instance = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        kunci_instance.bind(("127.0.0.1", 47653))
-    except OSError:
+    kunci_instance = ambil_kunci_instance()
+    if kunci_instance is None:
         root = tk.Tk()
         root.withdraw()
         messagebox.showwarning(

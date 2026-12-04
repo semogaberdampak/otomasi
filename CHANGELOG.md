@@ -4,6 +4,29 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/) dan
 [Semantic Versioning](https://semver.org/lang/id/). Entri baru ditambahkan
 otomatis oleh `python rilis.py`.
 
+## [1.2.0] - 2026-12-04
+- Distribusi tanpa .exe: satu berkas `PASANG_atau_PERBARUI.bat` mengunduh
+  `AutoNota.zip` dari GitHub Releases, menimpa berkas program saja (data lokal
+  seperti pengaturan, log, dan `debug/` tetap aman), memasang
+  `requirements.txt` sekali per versi, lalu menjalankan aplikasi.
+- `rilis.py` kini membungkus kode menjadi `AutoNota.zip` dengan nama aset tetap
+  dan mengunggahnya ke Releases, sehingga alamat `releases/latest/download`
+  selalu menunjuk versi terbaru. Build .exe tidak lagi diperlukan.
+
+## [1.1.0] - 2026-12-04
+- Tab **Input Kredit**: duplikasi alur input stok opname untuk form Stok
+  Opname metode kredit, dengan log progres terpisah
+  (`log-hasil-kredit-<KODE>.csv`).
+- Tombol **HENTIKAN** dan **LANJUTKAN** pada tab Input Konsi dan Input Kredit
+  (berhenti di langkah aman; lanjut melewati baris yang sudah OK).
+- Tombol **EKSPOR LOG ke XLSX** pada kedua tab, hasil di folder `log-xlsx/`
+  (`log_x_xlsx.py`).
+- Opsi **Proses ulang semua baris** pada kedua tab: abaikan status OK di log
+  bila input sebelumnya belum tersimpan di aplikasi Java.
+- Perbaikan `tulis_log() missing 1 required positional argument` saat baris
+  perlu dicek.
+- Nomor versi ditampilkan di title bar dan footer jendela.
+
 ## [1.0.0] - 2026-11-24
 - Versi awal yang diberi nomor: automasi Jasper, Bulk Print thermal 80 mm,
   editor format nota, folder PDF per tanggal.

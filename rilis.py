@@ -4,25 +4,57 @@ Pemakaian:
     python rilis.py patch     # 1.0.0 -> 1.0.1  (perbaikan kecil)
     python rilis.py minor     # 1.0.0 -> 1.1.0  (fitur baru)
     python rilis.py major     # 1.0.0 -> 2.0.0  (perubahan besar)
-    python rilis.py patch --tanpa-build   # lewati build exe & upload
+    python rilis.py patch --tanpa-unggah   # naikkan versi + changelog + push saja
 
 Yang dilakukan:
   1. Naikkan nomor di versi.py
   2. Tulis entri CHANGELOG.md dari pesan commit sejak rilis sebelumnya
   3. Commit "Rilis vX.Y.Z" + git tag vX.Y.Z, lalu push
-  4. Build exe (PyInstaller) dan, bila GitHub CLI `gh` ada, unggah ke Releases
+  4. Bungkus kode program menjadi AutoNota.zip dan, bila GitHub CLI `gh` ada,
+     unggah ke Releases. Pengguna mengunduhnya lewat PASANG_atau_PERBARUI.bat.
+
+Nama aset sengaja tetap "AutoNota.zip" (tanpa nomor versi) supaya alamat
+    https://github.com/<repo>/releases/latest/download/AutoNota.zip
+selalu menunjuk ke versi terbaru. Nomor versi dibaca dari versi.py di dalam zip.
 """
 
 import re
 import shutil
 import subprocess
 import sys
+import zipfile
 from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 VERSI_PY = ROOT / "versi.py"
 CHANGELOG = ROOT / "CHANGELOG.md"
+NAMA_ZIP = "AutoNota.zip"
+
+# Berkas yang ikut dikirim ke komputer pengguna. Data lokal (pengaturan.json,
+# progres_automasi.json, automasi.log, log-hasil-*.csv, debug/, log-xlsx/)
+# TIDAK ikut, supaya tidak menimpa milik pengguna saat pembaruan.
+ISI_ZIP = [
+    "app_automasi.py",
+    "auto_jasper_print.py",
+    "isi_stok_opname.py",
+    "isi_input_kredit.py",
+    "log_x_xlsx.py",
+    "kelola_progres.py",
+    "konversi_thermal.py",
+    "mesin_pintar.py",
+    "pembaca_layar.py",
+    "pembaruan.py",
+    "versi.py",
+    "AutomasiNota.spec",
+    "requirements.txt",
+    "PASANG_atau_PERBARUI.bat",
+    "kalibrasi.json",
+    "tombol_preview.png",
+    "tombol_next.png",
+    "CHANGELOG.md",
+    "CATATAN_LANJUTAN.md",
+]
 
 
 def jalankan(*perintah, cek=True):
@@ -55,10 +87,22 @@ def catatan_commit():
     return baris or ["Perbaikan dan penyempurnaan."]
 
 
+def buat_zip(tujuan=None):
+    """Bungkus berkas program menjadi AutoNota.zip. Kembalikan path hasilnya."""
+    tujuan = Path(tujuan) if tujuan else ROOT / NAMA_ZIP
+    hilang = [n for n in ISI_ZIP if not (ROOT / n).exists()]
+    if hilang:
+        sys.exit(f"Berkas yang harus ada di zip tidak ditemukan: {', '.join(hilang)}")
+    with zipfile.ZipFile(tujuan, "w", zipfile.ZIP_DEFLATED) as z:
+        for nama in ISI_ZIP:
+            z.write(ROOT / nama, nama)
+    return tujuan
+
+
 def main():
     if len(sys.argv) < 2 or sys.argv[1] not in ("major", "minor", "patch"):
         sys.exit(__doc__)
-    jenis, tanpa_build = sys.argv[1], "--tanpa-build" in sys.argv
+    jenis, tanpa_unggah = sys.argv[1], "--tanpa-unggah" in sys.argv
 
     if jalankan("git", "status", "--porcelain", "--untracked-files=no"):
         sys.exit("Ada perubahan yang belum di-commit. Commit dulu, lalu jalankan lagi.")
@@ -90,24 +134,25 @@ def main():
     jalankan("git", "push", "origin", "HEAD", "--follow-tags")
     print(f"Versi {lama} -> {baru} tercatat dan di-push.")
 
-    # 4. build + upload
-    if tanpa_build:
+    if tanpa_unggah:
         return
-    print("Membangun exe (PyInstaller)...")
-    jalankan(sys.executable, "-m", "PyInstaller", "--noconfirm", "AutomasiNota.spec")
-    exe = ROOT / "dist" / "AutomasiNota.exe"
-    if not exe.exists():
-        sys.exit("Build selesai tapi dist/AutomasiNota.exe tidak ditemukan.")
+
+    # 4. paket zip + unggah ke Releases
+    zip_path = buat_zip()
+    ukuran = f"{zip_path.stat().st_size / 1024:.0f} KB"
+    print(f"Paket program dibuat: {zip_path.name} ({ukuran}).")
     if shutil.which("gh"):
         jalankan(
-            "gh", "release", "create", f"v{baru}", str(exe),
+            "gh", "release", "create", f"v{baru}", str(zip_path),
             "--title", f"v{baru}", "--notes", "\n".join(f"- {c}" for c in catatan),
         )
         print(f"Rilis v{baru} dipublikasikan di GitHub Releases.")
+        print("Pengguna cukup klik PASANG_atau_PERBARUI.bat untuk memperbarui.")
     else:
         print(
-            "GitHub CLI (gh) tidak ditemukan. Unggah dist/AutomasiNota.exe secara "
-            f"manual ke GitHub > Releases > tag v{baru}."
+            "GitHub CLI (gh) tidak ditemukan. Unggah "
+            f"{zip_path.name} secara manual ke GitHub > Releases > tag v{baru}, "
+            f"dengan nama aset persis {zip_path.name}."
         )
 
 
