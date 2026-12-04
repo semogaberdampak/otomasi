@@ -41,6 +41,13 @@ WARNA_GARIS = "BFBFBF"
 
 RE_ANGKA = re.compile(r"^-?\d{1,3}(?:\.\d{3})*(?:,\d+)?$")
 
+# Urutan cara mendeteksi tabel pada satu halaman. Sebagian PDF (mis. cetakan
+# Jasper/sistem gudang) menggambar tabel tanpa garis, atau garisnya berupa
+# kotak isian, sehingga cara pertama tidak menemukan apa pun.
+STRATEGI_TABEL = ("lines_strict", "lines", "text")
+KOLOM_MIN = 2
+BARIS_MIN = 2
+
 _GARIS = Side(style="thin", color=WARNA_GARIS)
 KOTAK = Border(left=_GARIS, right=_GARIS, top=_GARIS, bottom=_GARIS)
 
@@ -113,17 +120,28 @@ def _kepala_tabel(baris):
 
 
 def _tabel_halaman(halaman):
-    """Semua tabel pada satu halaman PDF, berupa daftar baris."""
-    hasil = []
-    try:
-        tabel_pdf = halaman.find_tables()
-    except Exception:
-        tabel_pdf = []
-    for tabel in tabel_pdf.tables:
-        baris = _baris_dari_tabel(tabel, halaman)
-        if baris:
+    """Semua tabel pada satu halaman PDF, berupa daftar baris.
+
+    Dicoba berurutan: garis tegas -> semua garis -> susunan teks. Hasil cara
+    pertama yang menemukan tabel yang wajar dipakai, supaya halaman berisi
+    paragraf biasa tidak ikut dipecah menjadi tabel palsu.
+    """
+    for strategi in STRATEGI_TABEL:
+        try:
+            tabel_pdf = halaman.find_tables(strategy=strategi)
+        except Exception:
+            continue
+        hasil = []
+        for tabel in tabel_pdf.tables:
+            baris = _baris_dari_tabel(tabel, halaman)
+            if len(baris) < BARIS_MIN:
+                continue
+            if max(len(r) for r in baris) < KOLOM_MIN:
+                continue
             hasil.append(baris)
-    return hasil
+        if hasil:
+            return hasil
+    return []
 
 
 def _nama_sheet(nama_berkas, dipakai):
@@ -186,8 +204,9 @@ def _atur_lebar_kolom(ws, peta_lebar):
 
 
 def _susun_berkas(pdf_path, ws, log):
-    """Menulis semua tabel satu PDF ke sheet; return (halaman, tabel)."""
+    """Menulis semua tabel satu PDF ke sheet; return (halaman, tabel, berteks)."""
     jumlah_halaman = 0
+    ada_teks = False
     jumlah_tabel = 0
     peta_lebar = {}
     kepala_sebelum = []
@@ -197,6 +216,8 @@ def _susun_berkas(pdf_path, ws, log):
     with pymupdf.open(pdf_path) as doc:
         for nomor_halaman, halaman in enumerate(doc, 1):
             jumlah_halaman += 1
+            if not ada_teks and halaman.get_text().strip():
+                ada_teks = True
             tabel = _tabel_halaman(halaman)
             if not tabel:
                 log(f"  Hal {nomor_halaman}: tidak ada tabel, dilewati.")
@@ -232,7 +253,7 @@ def _susun_berkas(pdf_path, ws, log):
         ws.freeze_panes = f"A{baris_kepala_pertama + 1}"
     _atur_lebar_kolom(ws, peta_lebar)
     ws.sheet_view.showGridLines = False
-    return jumlah_halaman, jumlah_tabel
+    return jumlah_halaman, jumlah_tabel, ada_teks
 
 
 def konversi_berkas(daftar_pdf, xlsx_path, log=print):
@@ -248,13 +269,15 @@ def konversi_berkas(daftar_pdf, xlsx_path, log=print):
     wb = Workbook()
     wb.remove(wb.active)
     total_halaman = total_tabel = 0
+    ada_teks = False
     for pdf_path in daftar:
         nama = os.path.basename(pdf_path)
         log(f"[PDF] {nama}")
         ws = wb.create_sheet(_nama_sheet(nama, wb.sheetnames))
-        halaman, tabel = _susun_berkas(pdf_path, ws, log)
+        halaman, tabel, berteks = _susun_berkas(pdf_path, ws, log)
         total_halaman += halaman
         total_tabel += tabel
+        ada_teks = ada_teks or berteks
         if tabel == 0:
             wb.remove(ws)
             log(f"  Tidak ada tabel di {nama}.")
@@ -262,9 +285,19 @@ def konversi_berkas(daftar_pdf, xlsx_path, log=print):
             log(f"  {halaman} halaman, {tabel} tabel.")
 
     if total_tabel == 0:
+        if ada_teks:
+            raise ValueError(
+                "Teks PDF terbaca, tetapi tabelnya tidak bisa dikenali "
+                "(susunan kolomnya tidak teratur).\n\n"
+                "Coba cetak/simpan PDF itu dari aplikasi asalnya dengan "
+                "opsi \"Print to PDF\" biasa, atau kirim berkasnya ke "
+                "pembuat aplikasi agar cara pembacaannya disesuaikan."
+            )
         raise ValueError(
-            "Tidak ada tabel yang terdeteksi di berkas PDF tersebut. "
-            "PDF hasil scan (gambar) perlu dikenali dulu dengan OCR."
+            "Isi PDF ini berupa gambar (hasil scan/foto), sehingga tidak ada "
+            "teks dan tabel yang bisa diambil.\n\n"
+            "Perlu dikenali dulu dengan OCR, atau minta berkas PDF asli yang "
+            "teksnya masih bisa dipilih."
         )
 
     wb.save(xlsx_path)
