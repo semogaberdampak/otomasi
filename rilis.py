@@ -54,6 +54,7 @@ ISI_ZIP = [
     "tombol_next.png",
     "CHANGELOG.md",
     "CATATAN_LANJUTAN.md",
+    "PANDUAN_PENGGUNA.md",
 ]
 
 
