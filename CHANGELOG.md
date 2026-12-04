@@ -4,6 +4,9 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/) dan
 [Semantic Versioning](https://semver.org/lang/id/). Entri baru ditambahkan
 otomatis oleh `python rilis.py`.
 
+## [1.7.1] - 2026-12-04
+- Luruskan halaman scan yang miring sebelum disusun jadi tabel
+
 ## [1.7.0] - 2026-12-04
 - Samakan hasil konversi PDF ke Excel dengan format kolom tetap pengguna
 
