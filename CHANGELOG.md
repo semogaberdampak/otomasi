@@ -4,6 +4,12 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/) dan
 [Semantic Versioning](https://semver.org/lang/id/). Entri baru ditambahkan
 otomatis oleh `python rilis.py`.
 
+## [1.3.0] - 2026-12-04
+- Tab **Pengaturan** berisi pilihan **Always On Top** (jendela selalu di depan
+  jendela lain). Pilihan langsung berlaku, disimpan ke `pengaturan.json`, dan
+  dipakai lagi saat aplikasi dibuka berikutnya.
+- Jendela aplikasi dilebarkan ke 640 px agar lima tab tetap terbaca utuh.
+
 ## [1.2.0] - 2026-12-04
 - Distribusi tanpa .exe: satu berkas `launch.bat` mengunduh
   `AutoNota.zip` dari GitHub Releases, menimpa berkas program saja (data lokal

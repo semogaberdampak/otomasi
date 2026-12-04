@@ -144,6 +144,8 @@ PENGATURAN_BAWAAN = {
     "jeda_dialog_siap": 0.6,
     # Faktor pengali jeda dari slider 'Kecepatan Respon' (0.3 = sangat cepat).
     "kecepatan_respon": 0.6,
+    # Jendela aplikasi selalu di depan jendela lain (tab Pengaturan).
+    "always_on_top": True,
     # --- Tab Bulk Print Thermal ---
     "thermal": {
         # Lebar kertas thermal (mm) dan ukuran font (pt) hasil konversi.
@@ -483,11 +485,12 @@ class AutoJasperApp:
     def __init__(self, root):
         self.root = root
         self.root.title(f"Aplikasi Automasi Save PDF Jasper v{__versi__}")
-        self.root.geometry("540x700")
+        # 640 px agar lima tab (termasuk Pengaturan) tetap terbaca utuh.
+        self.root.geometry("640x700")
         self.root.resizable(False, False)
 
-        # Selalu tampil di depan, kecuali saat jendela di-minimize
-        self.root.attributes("-topmost", True)
+        # Always On Top diatur di tab Pengaturan (disimpan di pengaturan.json)
+        # dan diterapkan setelah pengaturan dimuat, di bawah.
         self.root.bind("<Unmap>", self.saat_jendela_diperkecil)
         self.root.bind("<Map>", self.saat_jendela_dipulihkan)
 
@@ -506,6 +509,9 @@ class AutoJasperApp:
 
         # Pengaturan & antrean update UI dari thread pekerja
         self.pengaturan = muat_pengaturan()
+        # Always On Top: bawaan aktif, bisa dimatikan lewat tab Pengaturan.
+        self._always_on_top = bool(self.pengaturan.get("always_on_top", True))
+        self.root.attributes("-topmost", self._always_on_top)
         # Kecepatan respon terakhir dipakai lagi saat aplikasi dibuka ulang
         self._delay_multiplier = min(
             1.5,
@@ -724,6 +730,9 @@ class AutoJasperApp:
 
         # Tab input lewat form Input Kredit
         self.create_tab_input_kredit()
+
+        # Tab pengaturan tampilan aplikasi
+        self.create_tab_pengaturan()
 
         # Footer versi: nomor versi naik setiap ada pembaruan (lihat versi.py
         # dan CHANGELOG.md; `python rilis.py patch|minor|major`).
@@ -2164,8 +2173,52 @@ class AutoJasperApp:
             self.root.attributes("-topmost", False)
 
     def saat_jendela_dipulihkan(self, event=None):
-        """Aktifkan kembali always-on-top saat jendela dipulihkan."""
-        self.root.attributes("-topmost", True)
+        """Pulihkan always-on-top sesuai pilihan di tab Pengaturan."""
+        self.root.attributes("-topmost", self._always_on_top)
+
+    # ------------------------------------------------------------------
+    # TAB PENGATURAN
+    # ------------------------------------------------------------------
+    def create_tab_pengaturan(self):
+        """Tab pengaturan tampilan; pilihan disimpan ke pengaturan.json."""
+        self.tab_pengaturan = ttk.Frame(self.notebook)
+        self.notebook.add(self.tab_pengaturan, text=" Pengaturan ")
+
+        tampilan = ttk.LabelFrame(
+            self.tab_pengaturan, text=" Tampilan Jendela ", padding=12
+        )
+        tampilan.pack(fill="x", padx=15, pady=10)
+
+        self.var_always_on_top = tk.BooleanVar(value=self._always_on_top)
+        ttk.Checkbutton(
+            tampilan,
+            text="Always On Top: jendela selalu di depan jendela lain",
+            variable=self.var_always_on_top,
+            command=self.ubah_always_on_top,
+        ).pack(anchor="w")
+
+        ttk.Label(
+            tampilan,
+            text=(
+                "Aktif: jendela aplikasi tidak tertutup jendela lain, sehingga "
+                "tombol HENTIKAN selalu terlihat.\n"
+                "Tidak aktif: jendela bisa tertutup jendela lain seperti biasa."
+            ),
+            foreground="#777777",
+            wraplength=440,
+            justify="left",
+        ).pack(anchor="w", pady=(6, 0))
+
+    def ubah_always_on_top(self):
+        """Menerapkan pilihan Always On Top dan menyimpannya."""
+        self._always_on_top = bool(self.var_always_on_top.get())
+        self.root.attributes("-topmost", self._always_on_top)
+        self.pengaturan["always_on_top"] = self._always_on_top
+        if self.simpan_pengaturan():
+            self.log(
+                "Always On Top "
+                + ("diaktifkan." if self._always_on_top else "dimatikan.")
+            )
 
     def _simpan_rentang_transaksi(self, event=None):
         """Menyimpan nomor transaksi awal & akhir agar dipakai lagi nanti."""
