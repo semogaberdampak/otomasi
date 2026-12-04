@@ -4,6 +4,10 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/) dan
 [Semantic Versioning](https://semver.org/lang/id/). Entri baru ditambahkan
 otomatis oleh `python rilis.py`.
 
+## [1.5.0] - 2026-12-04
+- Baca PDF hasil scan dengan OCR di konversi PDF ke Excel
+- Rinci catatan rilis 1.4.1 untuk pengguna
+
 ## [1.4.1] - 2026-12-04
 - Perbaikan **Konversi PDF ke Excel** yang gagal dengan pesan "tidak ada
   tabel yang terdeteksi" pada PDF yang tabelnya tidak bergaris (umum pada
