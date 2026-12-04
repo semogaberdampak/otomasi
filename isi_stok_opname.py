@@ -109,24 +109,158 @@ def best_ratio(needle, hay):
     return best
 
 
-def baca_excel(path, kode):
+SUMBER_ANGKA = ("total", "fisik")
+
+# Nama kolom yang mungkin dipakai di file Excel (hasil konversi PDF memakai
+# nama yang sama dengan judul kolom pada PDF).
+ALIAS_KOLOM = {
+    "produk id": ("produk id", "kode produk", "kode barang", "kode"),
+    "nama produk": ("nama produk", "nama barang", "nama"),
+    "harga": ("harga", "harga satuan"),
+    "fisik": ("fisik", "stock fisik", "stok fisik", "jumlah fisik", "qty fisik"),
+    "total": ("total", "jumlah", "total stok"),
+    "no": ("no", "nomor", "no."),
+}
+
+
+def _angka_sel(teks):
+    """Angka dari satu sel Excel: 12, "12", "1.200", "12,5"."""
+    if isinstance(teks, bool):
+        return None
+    if isinstance(teks, (int, float)):
+        return int(teks) if float(teks).is_integer() else round(float(teks), 2)
+    teks = str(teks or "").strip()
+    if not teks:
+        return None
+    if re.fullmatch(r"-?\d{1,3}(?:\.\d{3})+", teks):   # 1.200 (ribuan)
+        return int(teks.replace(".", ""))
+    try:
+        nilai = float(teks.replace(",", "."))
+    except ValueError:
+        return None
+    return int(nilai) if nilai.is_integer() else round(nilai, 2)
+
+
+def _hitung_ekspresi(teks):
+    """Hitung "12+3", "10-2", "2x5" (kali/bagi didahulukan). None bila bukan hitungan."""
+    teks = teks.replace(" ", "").replace(",", ".")
+    if not re.fullmatch(r"\d+(?:\.\d+)?(?:[-+*/]\d+(?:\.\d+)?)+", teks):
+        return None
+    angka = [float(n) for n in re.findall(r"\d+(?:\.\d+)?", teks)]
+    operator = re.findall(r"[-+*/]", teks)
+    nilai = [angka[0]]
+    sisa = []
+    for op, n in zip(operator, angka[1:]):
+        if op == "*":
+            nilai[-1] *= n
+        elif op == "/":
+            if not n:
+                return None
+            nilai[-1] /= n
+        else:
+            sisa.append(op)
+            nilai.append(n)
+    total = nilai[0]
+    for op, n in zip(sisa, nilai[1:]):
+        total = total + n if op == "+" else total - n
+    if abs(total - round(total)) < 1e-9:
+        return int(round(total))
+    return round(total, 2)
+
+
+def hitung_fisik(nilai):
+    """Angka kolom Fisik, termasuk tulisan hitung hasil tulis tangan.
+
+    Contoh yang dikenali: 12, "12+3", "10 - 2", "2 x 5", "12+3=15",
+    "12:3". Bila ada tanda "=", angka di belakangnya dipakai (itulah hasil
+    hitung yang ditulis tangan); bila tidak ada, ekspresinya dihitung sendiri.
+    """
+    if isinstance(nilai, (int, float)) and not isinstance(nilai, bool):
+        return _angka_sel(nilai)
+    teks = str(nilai or "").strip()
+    if not teks:
+        return None
+    teks = (
+        teks.replace("×", "*")
+        .replace("÷", "/")
+        .replace("x", "*")
+        .replace("X", "*")
+        .replace(":", "/")
+    )
+    kiri, _, kanan = teks.partition("=")
+    if kanan.strip():
+        hasil = _angka_sel(kanan)
+        if hasil is not None:
+            return hasil
+    hasil = _hitung_ekspresi(kiri)
+    if hasil is not None:
+        return hasil
+    return _angka_sel(teks)
+
+
+def _cocok_nama(head, kunci):
+    """Indeks kolom untuk `kunci` (dicari lewat ALIAS_KOLOM), atau None."""
+    for nama in ALIAS_KOLOM.get(kunci, (kunci,)):
+        if nama in head:
+            return head[nama]
+    return None
+
+
+def cari_kepala(ws, perlu=("produk id", "nama produk"), maks_baris=40):
+    """Cari baris judul kolom di beberapa baris teratas sheet.
+
+    Excel hasil konversi PDF menaruh judul tabel ("Halaman 1 - Tabel 1") di
+    atas judul kolom, jadi judul kolom tidak selalu baris pertama.
+    Return (nomor_baris, dict nama->indeks) atau (None, {}).
+    """
+    for nomor, baris in enumerate(
+        ws.iter_rows(min_row=1, max_row=maks_baris, values_only=True), 1
+    ):
+        head = {
+            str(nilai).strip().lower(): i
+            for i, nilai in enumerate(baris)
+            if nilai is not None
+        }
+        if all(_cocok_nama(head, k) is not None for k in perlu):
+            return nomor, head
+    return None, {}
+
+
+def baca_excel(path, kode, sumber="total"):
+    """Baca baris stok opname dari file xlsx.
+
+    `sumber` = "total" (kolom Total) atau "fisik" (kolom Fisik; tulisan
+    hitung seperti "12+3" ikut dihitung lewat hitung_fisik).
+    """
     import openpyxl
     wb = openpyxl.load_workbook(path, data_only=True)
     ws = wb["Stok Opname"] if "Stok Opname" in wb.sheetnames else wb.worksheets[0]
-    head = {str(c.value).strip().lower(): c.column - 1
-            for c in ws[1] if c.value is not None}
-    ci, cn, ct = head["produk id"], head["nama produk"], head["total"]
+    kolom = "fisik" if str(sumber).strip().lower().startswith("f") else "total"
+    nomor_kepala, head = cari_kepala(
+        ws, ("produk id", "nama produk", kolom)
+    )
+    if nomor_kepala is None:
+        raise ValueError(
+            f"Kolom 'Produk ID', 'Nama Produk', dan '{kolom.title()}' tidak "
+            "ditemukan di 40 baris pertama sheet ini."
+        )
+    ci = _cocok_nama(head, "produk id")
+    cn = _cocok_nama(head, "nama produk")
+    ca = _cocok_nama(head, kolom)
     out = []
-    for row in ws.iter_rows(min_row=2, values_only=True):
-        pid, nama, total = row[ci], row[cn], row[ct]
-        if not pid:
+    for row in ws.iter_rows(min_row=nomor_kepala + 1, values_only=True):
+        pid = row[ci] if ci < len(row) else None
+        nama = row[cn] if cn < len(row) else ""
+        angka = row[ca] if ca < len(row) else None
+        if not pid or not str(pid).strip():
             continue
         pid = str(pid).strip()
         if kode and pid[4:6].upper() != kode.upper():
             continue
-        if total in (None, ""):
-            continue            # Total kosong -> dilewati (tidak diinput)
-        out.append({"id": pid, "nama": str(nama).strip(), "total": int(total)})
+        nilai = hitung_fisik(angka) if kolom == "fisik" else _angka_sel(angka)
+        if nilai in (None, ""):
+            continue            # kolom angka kosong -> dilewati (tidak diinput)
+        out.append({"id": pid, "nama": str(nama).strip(), "total": int(nilai)})
     return out
 
 
@@ -456,6 +590,8 @@ def main():
     ap = argparse.ArgumentParser(description="Input stok opname otomatis")
     ap.add_argument("xlsx")
     ap.add_argument("--kode", required=True, help="kode produk 2 huruf, mis. JR")
+    ap.add_argument("--sumber", choices=SUMBER_ANGKA, default="total",
+                    help="kolom angka yang dibaca: total (bawaan) atau fisik")
     ap.add_argument("--limit", type=int, default=0, help="uji coba: hanya N baris")
     ap.add_argument("--no-cek-fisik", action="store_true",
                     help="jangan cek angka Fisik lewat OCR (jika OCR angka sering salah)")
@@ -466,12 +602,12 @@ def main():
 
     pisahkan_log_lama()
     log_file = log_untuk(args.kode)
-    semua = baca_excel(args.xlsx, args.kode)
+    semua = baca_excel(args.xlsx, args.kode, args.sumber)
     selesai = sudah_ok(log_file)
     todo = [r for r in semua if r["id"] not in selesai]
     if args.limit:
         todo = todo[:args.limit]
-    print(f"Kode {args.kode}: {len(semua)} baris punya Total, "
+    print(f"Kode {args.kode}: {len(semua)} baris punya {args.sumber.title()}, "
           f"{len(selesai & {r['id'] for r in semua})} sudah OK di log, "
           f"{len(todo)} akan diproses.")
     print(f"Log kode ini: {log_file}")

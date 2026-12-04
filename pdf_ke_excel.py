@@ -24,6 +24,7 @@ terpasang. Penulisan memakai openpyxl.
 Cara pakai dari cmd:
     python pdf_ke_excel.py "D:\\\\folder\\\\laporan.pdf"
     python pdf_ke_excel.py a.pdf b.pdf -o "D:\\\\folder\\\\gabungan.xlsx"
+    python pdf_ke_excel.py laporan.pdf --halaman 3-7
 """
 import argparse
 import os
@@ -68,14 +69,20 @@ def _rapikan_sel(nilai):
 
 
 def _buang_kolom_kosong(baris):
-    """Membuang kolom yang kosong di semua baris."""
+    """Membuang kolom kosong di tepi kiri/kanan saja.
+
+    Kolom kosong di tengah (mis. kolom Total yang belum diisi pada form stok
+    opname) harus tetap ada supaya posisi kolom tidak bergeser dan kolom itu
+    bisa diisi di Excel.
+    """
     if not baris:
         return baris
     jumlah = max(len(r) for r in baris)
-    dipakai = [
-        k for k in range(jumlah) if any(k < len(r) and r[k] for r in baris)
-    ]
-    return [[r[k] if k < len(r) else "" for k in dipakai] for r in baris]
+    terisi = [k for k in range(jumlah) if any(k < len(r) and r[k] for r in baris)]
+    if not terisi:
+        return [[] for _ in baris]
+    kiri, kanan = terisi[0], terisi[-1]
+    return [[r[k] if k < len(r) else "" for k in range(kiri, kanan + 1)] for r in baris]
 
 
 def _teks_sel(halaman, kotak):
@@ -374,8 +381,17 @@ def _atur_lebar_kolom(ws, peta_lebar):
         )
 
 
-def _susun_berkas(pdf_path, ws, log):
-    """Menulis semua tabel satu PDF ke sheet; return (halaman, tabel, berteks)."""
+def rentang_halaman(halaman_awal, halaman_akhir, jumlah_halaman):
+    """Rentang halaman yang dipakai (1..jumlah); None bila di luar jangkauan."""
+    awal = max(1, int(halaman_awal or 1))
+    akhir = min(int(jumlah_halaman), int(halaman_akhir or jumlah_halaman))
+    if awal > jumlah_halaman or awal > akhir:
+        return None
+    return awal, akhir
+
+
+def _susun_berkas(pdf_path, ws, log, halaman_awal=1, halaman_akhir=None):
+    """Menulis tabel satu PDF ke sheet; return (halaman, tabel, berteks, ocr)."""
     jumlah_halaman = 0
     ada_teks = False
     ocr_dipakai = False
@@ -386,7 +402,18 @@ def _susun_berkas(pdf_path, ws, log):
     baris = 1  # baris berikutnya yang boleh ditulis
 
     with pymupdf.open(pdf_path) as doc:
-        for nomor_halaman, halaman in enumerate(doc, 1):
+        rentang = rentang_halaman(halaman_awal, halaman_akhir, doc.page_count)
+        if rentang is None:
+            log(
+                f"  Halaman {halaman_awal}-{halaman_akhir or halaman_awal} "
+                f"di luar jangkauan: berkas ini {doc.page_count} halaman."
+            )
+            return 0, 0, False, False
+        awal, akhir = rentang
+        if (awal, akhir) != (1, doc.page_count):
+            log(f"  Halaman yang dibaca: {awal}-{akhir} dari {doc.page_count}.")
+        for nomor_halaman in range(awal, akhir + 1):
+            halaman = doc[nomor_halaman - 1]
             jumlah_halaman += 1
             berteks = bool(halaman.get_text().strip())
             ada_teks = ada_teks or berteks
@@ -401,6 +428,11 @@ def _susun_berkas(pdf_path, ws, log):
                 log(f"  Hal {nomor_halaman}: tidak ada tabel, dilewati.")
                 continue
             for nomor_tabel, isi_pdf in enumerate(tabel, 1):
+                log(
+                    f"  Hal {nomor_halaman} tabel {nomor_tabel}: "
+                    f"{len(isi_pdf)} baris x "
+                    f"{max(len(r) for r in isi_pdf)} kolom."
+                )
                 kepala = []
                 if _kepala_tabel(isi_pdf):
                     kepala = isi_pdf[0]
@@ -434,15 +466,30 @@ def _susun_berkas(pdf_path, ws, log):
     return jumlah_halaman, jumlah_tabel, ada_teks, ocr_dipakai
 
 
-def konversi_berkas(daftar_pdf, xlsx_path, log=print):
+def konversi_berkas(
+    daftar_pdf, xlsx_path, log=print, halaman_awal=None, halaman_akhir=None
+):
     """Mengubah satu/lebih PDF menjadi satu workbook Excel.
 
-    Return dict: {'berkas', 'halaman', 'tabel'}. Melempar ValueError bila
-    tidak ada tabel sama sekali yang bisa diambil.
+    `halaman_awal`/`halaman_akhir` membatasi halaman yang dibaca (None =
+    semua). Return dict: {'berkas', 'halaman', 'tabel'}. Melempar ValueError
+    bila tidak ada tabel sama sekali yang bisa diambil.
     """
     daftar = [p for p in daftar_pdf if p]
     if not daftar:
         raise ValueError("Belum ada berkas PDF yang dipilih.")
+
+    # Periksa rentang halaman lebih dulu supaya pesannya jelas.
+    if halaman_awal or halaman_akhir:
+        for pdf_path in daftar:
+            with pymupdf.open(pdf_path) as doc:
+                jumlah = doc.page_count
+            if rentang_halaman(halaman_awal, halaman_akhir, jumlah) is None:
+                raise ValueError(
+                    f"Halaman {halaman_awal or 1}-{halaman_akhir or jumlah} "
+                    f"di luar jangkauan: {os.path.basename(pdf_path)} hanya "
+                    f"{jumlah} halaman."
+                )
 
     wb = Workbook()
     wb.remove(wb.active)
@@ -452,7 +499,9 @@ def konversi_berkas(daftar_pdf, xlsx_path, log=print):
         nama = os.path.basename(pdf_path)
         log(f"[PDF] {nama}")
         ws = wb.create_sheet(_nama_sheet(nama, wb.sheetnames))
-        halaman, tabel, berteks, berocr = _susun_berkas(pdf_path, ws, log)
+        halaman, tabel, berteks, berocr = _susun_berkas(
+            pdf_path, ws, log, halaman_awal, halaman_akhir
+        )
         total_halaman += halaman
         total_tabel += tabel
         ada_teks = ada_teks or berteks
@@ -464,6 +513,13 @@ def konversi_berkas(daftar_pdf, xlsx_path, log=print):
             log(f"  {halaman} halaman, {tabel} tabel.")
 
     if total_tabel == 0:
+        saran = ""
+        if halaman_awal or halaman_akhir:
+            saran = (
+                f"\n\nHalaman yang dibaca: {halaman_awal or 1}-"
+                f"{halaman_akhir or 'akhir'}. Bila tabel ada di halaman lain, "
+                "ubah rentang halaman atau kosongkan isinya."
+            )
         if ada_teks:
             raise ValueError(
                 "Teks PDF terbaca, tetapi tabelnya tidak bisa dikenali "
@@ -471,6 +527,7 @@ def konversi_berkas(daftar_pdf, xlsx_path, log=print):
                 "Coba cetak/simpan PDF itu dari aplikasi asalnya dengan "
                 "opsi \"Print to PDF\" biasa, atau kirim berkasnya ke "
                 "pembuat aplikasi agar cara pembacaannya disesuaikan."
+                + saran
             )
         if _mesin_ocr() is None:
             raise ValueError(
@@ -485,6 +542,7 @@ def konversi_berkas(daftar_pdf, xlsx_path, log=print):
             "tetapi tabelnya tidak berhasil dikenali.\n\n"
             "Pastikan hasil scan cukup tajam dan tidak miring, atau minta "
             "berkas PDF asli yang teksnya masih bisa dipilih."
+            + saran
         )
 
     wb.save(xlsx_path)
@@ -496,6 +554,25 @@ def konversi_berkas(daftar_pdf, xlsx_path, log=print):
     }
 
 
+def urai_rentang(teks):
+    """Mengurai "3-7", "4" atau "3-" menjadi (awal, akhir).
+
+    Mengembalikan (None, None) untuk teks kosong dan melempar ValueError bila
+    bentuknya tidak dikenali.
+    """
+    teks = str(teks or "").strip()
+    if not teks:
+        return None, None
+    cocok = re.fullmatch(r"(\d*)\s*-?\s*(\d*)", teks)
+    if not cocok or not (cocok.group(1) or cocok.group(2)):
+        raise ValueError(f"Rentang halaman tidak dikenali: {teks}")
+    awal = int(cocok.group(1)) if cocok.group(1) else None
+    akhir = int(cocok.group(2)) if cocok.group(2) else None
+    if awal and akhir and akhir < awal:
+        raise ValueError(f"Halaman akhir lebih kecil dari awal: {teks}")
+    return awal, akhir
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Konversi tabel PDF ke Excel yang rapi."
@@ -504,11 +581,25 @@ def main():
     parser.add_argument(
         "-o", "--keluaran", help="berkas xlsx hasil (bawaan: <pdf pertama>-tabel.xlsx)"
     )
+    parser.add_argument(
+        "--halaman",
+        help="rentang halaman yang dibaca, mis. 1-3 atau 4- (bawaan: semua)",
+    )
     args = parser.parse_args()
+    try:
+        halaman_awal, halaman_akhir = urai_rentang(args.halaman)
+    except ValueError as e:
+        parser.error(str(e))
     keluaran = args.keluaran or (
         os.path.splitext(args.pdf[0])[0] + "-tabel.xlsx"
     )
-    info = konversi_berkas(args.pdf, keluaran, log=print)
+    info = konversi_berkas(
+        args.pdf,
+        keluaran,
+        log=print,
+        halaman_awal=halaman_awal,
+        halaman_akhir=halaman_akhir,
+    )
     print(
         f"Selesai: {info['tabel']} tabel dari {info['berkas']} berkas "
         f"({info['halaman']} halaman) -> {keluaran}"

@@ -837,6 +837,23 @@ class AutoJasperApp:
         )
         self.btn_konsi.pack(side="right")
 
+        # Kolom angka yang dibaca: Total (bawaan) atau Fisik. Pilihan Fisik
+        # dipakai untuk file yang kolom Total-nya kosong; tulisan hitung seperti
+        # "12+3" atau "10-2=8" dihitung otomatis.
+        sumber = ttk.Frame(self.tab_konsi)
+        sumber.pack(fill="x", padx=12, pady=(0, 2))
+        ttk.Label(sumber, text="Kolom angka:").pack(side="left")
+        self.cmb_konsi_sumber = ttk.Combobox(
+            sumber, state="readonly", width=7, values=("Total", "Fisik")
+        )
+        self.cmb_konsi_sumber.set("Total")
+        self.cmb_konsi_sumber.pack(side="left", padx=6)
+        ttk.Label(
+            sumber,
+            text="Fisik: 12+3 atau 10-2=8 dihitung otomatis.",
+            foreground="#777777",
+        ).pack(side="left")
+
         # Proses ulang: log hanya catatan, bukan keputusan final. Bila tabel di
         # aplikasi Java belum disimpan/diulang, baris yang sudah OK perlu diinput
         # lagi -- centang ini agar status OK di log diabaikan.
@@ -906,6 +923,11 @@ class AutoJasperApp:
         self.txt_konsi.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
 
+    def _sumber_konsi(self):
+        """Kolom angka yang dipilih di tab Input Konsi: 'total' atau 'fisik'."""
+        pilih = self.cmb_konsi_sumber.get().strip().lower()
+        return "fisik" if pilih.startswith("f") else "total"
+
     def _tulis_konsi(self, pesan):
         """Menambahkan teks ke kotak hasil tab Input Konsi (thread UI)."""
         self.txt_konsi.config(state="normal")
@@ -921,13 +943,24 @@ class AutoJasperApp:
         )
         if not path:
             return
+        sumber = self._sumber_konsi()
         try:
-            baris = isi_stok_opname.baca_excel(path, "")
+            baris = isi_stok_opname.baca_excel(path, "", sumber)
         except Exception as e:
-            messagebox.showerror(
-                "Gagal Membaca XLSX", f"File tidak bisa dibaca:\n{e}"
-            )
-            return
+            if sumber == "total":
+                messagebox.showerror(
+                    "Gagal Membaca XLSX", f"File tidak bisa dibaca:\n{e}"
+                )
+                return
+            # Kolom Fisik tidak ada/kosong: coba lagi dengan kolom Total.
+            try:
+                baris = isi_stok_opname.baca_excel(path, "", "total")
+                sumber = "total"
+            except Exception:
+                messagebox.showerror(
+                    "Gagal Membaca XLSX", f"File tidak bisa dibaca:\n{e}"
+                )
+                return
 
         kode = sorted(
             {
@@ -939,7 +972,8 @@ class AutoJasperApp:
         if not kode:
             messagebox.showerror(
                 "XLSX Kosong",
-                "Tidak ada baris ber-Total yang bisa diinput di file ini.",
+                f"Tidak ada baris ber-{sumber.title()} yang bisa diinput "
+                "di file ini.",
             )
             return
 
@@ -950,7 +984,7 @@ class AutoJasperApp:
         self.btn_konsi.config(state="normal")
         self._tulis_konsi(
             f"File dipilih: {path}\n"
-            f"{len(baris)} baris ber-Total; kode: {', '.join(kode)}\n"
+            f"{len(baris)} baris ber-{sumber.title()}; kode: {', '.join(kode)}\n"
         )
 
     def mulai_input_konsi(self):
@@ -987,14 +1021,17 @@ class AutoJasperApp:
         self._konsi_terputus = False
         self._atur_tombol_konsi(True)
         ulang = bool(self.var_konsi_ulang.get())
+        sumber = self._sumber_konsi()
         self.lbl_konsi_status.config(text="Berjalan...")
         threading.Thread(
             target=self._kerjakan_input_konsi,
-            args=(path, kode, limit, ulang),
+            args=(path, kode, limit, ulang, sumber),
             daemon=True,
         ).start()
 
-    def _kerjakan_input_konsi(self, path, kode, limit, ulang=False):
+    def _kerjakan_input_konsi(
+        self, path, kode, limit, ulang=False, sumber="total"
+    ):
         """Thread pekerja: jalankan isi_stok_opname.py untuk satu kode."""
         folder = os.path.dirname(os.path.abspath(path))
         penulis = _PenulisKeLog(
@@ -1010,7 +1047,7 @@ class AutoJasperApp:
             with contextlib.redirect_stdout(penulis):
                 isi_stok_opname.pisahkan_log_lama()
                 log_file = isi_stok_opname.log_untuk(kode)
-                semua = isi_stok_opname.baca_excel(path, kode)
+                semua = isi_stok_opname.baca_excel(path, kode, sumber)
                 selesai = isi_stok_opname.sudah_ok(log_file)
                 sudah = len(selesai & {r["id"] for r in semua})
                 todo = (
@@ -1023,7 +1060,7 @@ class AutoJasperApp:
 
                 print(f"Versi aplikasi {__versi__}")
                 print(
-                    f"Kode {kode}: {len(semua)} baris punya Total, "
+                    f"Kode {kode}: {len(semua)} baris punya {sumber.title()}, "
                     f"{sudah} sudah OK di log, {len(todo)} akan diproses "
                     + ("(proses ulang: status OK diabaikan)." if ulang else ".")
                 )
@@ -1036,7 +1073,10 @@ class AutoJasperApp:
                             "lalu tekan MULAI INPUT lagi bila ingin input ulang."
                         )
                     else:
-                        print(f"Tidak ada baris ber-Total untuk kode {kode}.")
+                        print(
+                            f"Tidak ada baris ber-{sumber.title()} untuk "
+                            f"kode {kode}."
+                        )
                     return
 
                 isi_stok_opname.init_gui(None)
@@ -1081,6 +1121,7 @@ class AutoJasperApp:
         )
         self.btn_konsi_pilih.config(state=kondisi)
         self.cmb_konsi_kode.config(state="disabled" if aktif else "readonly")
+        self.cmb_konsi_sumber.config(state="disabled" if aktif else "readonly")
         self.ent_konsi_limit.config(state=kondisi)
         self.chk_konsi_ulang.config(state=kondisi)
         self.btn_konsi_stop.config(state="normal" if aktif else "disabled")
@@ -1243,6 +1284,22 @@ class AutoJasperApp:
         )
         self.btn_kredit.pack(side="right")
 
+        # Kolom angka: Total (bawaan) atau Fisik (dihitung bila berisi tulisan
+        # hitung seperti "12+3"). Lihat tab Input Konsi.
+        sumber = ttk.Frame(self.tab_kredit)
+        sumber.pack(fill="x", padx=12, pady=(0, 2))
+        ttk.Label(sumber, text="Kolom angka:").pack(side="left")
+        self.cmb_kredit_sumber = ttk.Combobox(
+            sumber, state="readonly", width=7, values=("Total", "Fisik")
+        )
+        self.cmb_kredit_sumber.set("Total")
+        self.cmb_kredit_sumber.pack(side="left", padx=6)
+        ttk.Label(
+            sumber,
+            text="Fisik: 12+3 atau 10-2=8 dihitung otomatis.",
+            foreground="#777777",
+        ).pack(side="left")
+
         # Proses ulang: abaikan status OK di log kredit (lihat tab Input Konsi).
         self.var_kredit_ulang = tk.BooleanVar(value=False)
         self.chk_kredit_ulang = ttk.Checkbutton(
@@ -1311,6 +1368,11 @@ class AutoJasperApp:
         self.txt_kredit.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
 
+    def _sumber_kredit(self):
+        """Kolom angka yang dipilih di tab Input Kredit: 'total' atau 'fisik'."""
+        pilih = self.cmb_kredit_sumber.get().strip().lower()
+        return "fisik" if pilih.startswith("f") else "total"
+
     def _tulis_kredit(self, pesan):
         """Menambahkan teks ke kotak hasil tab Input Kredit (thread UI)."""
         self.txt_kredit.config(state="normal")
@@ -1326,13 +1388,24 @@ class AutoJasperApp:
         )
         if not path:
             return
+        sumber = self._sumber_kredit()
         try:
-            baris = isi_input_kredit.baca_excel(path, "")
+            baris = isi_input_kredit.baca_excel(path, "", sumber)
         except Exception as e:
-            messagebox.showerror(
-                "Gagal Membaca XLSX", f"File tidak bisa dibaca:\n{e}"
-            )
-            return
+            if sumber == "total":
+                messagebox.showerror(
+                    "Gagal Membaca XLSX", f"File tidak bisa dibaca:\n{e}"
+                )
+                return
+            # Kolom Fisik tidak ada/kosong: coba lagi dengan kolom Total.
+            try:
+                baris = isi_input_kredit.baca_excel(path, "", "total")
+                sumber = "total"
+            except Exception:
+                messagebox.showerror(
+                    "Gagal Membaca XLSX", f"File tidak bisa dibaca:\n{e}"
+                )
+                return
 
         kode = sorted(
             {
@@ -1344,7 +1417,8 @@ class AutoJasperApp:
         if not kode:
             messagebox.showerror(
                 "XLSX Kosong",
-                "Tidak ada baris ber-Total yang bisa diinput di file ini.",
+                f"Tidak ada baris ber-{sumber.title()} yang bisa diinput "
+                "di file ini.",
             )
             return
 
@@ -1355,7 +1429,7 @@ class AutoJasperApp:
         self.btn_kredit.config(state="normal")
         self._tulis_kredit(
             f"File dipilih: {path}\n"
-            f"{len(baris)} baris ber-Total; kode: {', '.join(kode)}\n"
+            f"{len(baris)} baris ber-{sumber.title()}; kode: {', '.join(kode)}\n"
         )
 
     def mulai_input_kredit(self):
@@ -1392,14 +1466,17 @@ class AutoJasperApp:
         self._kredit_terputus = False
         self._atur_tombol_kredit(True)
         ulang = bool(self.var_kredit_ulang.get())
+        sumber = self._sumber_kredit()
         self.lbl_kredit_status.config(text="Berjalan...")
         threading.Thread(
             target=self._kerjakan_input_kredit,
-            args=(path, kode, limit, ulang),
+            args=(path, kode, limit, ulang, sumber),
             daemon=True,
         ).start()
 
-    def _kerjakan_input_kredit(self, path, kode, limit, ulang=False):
+    def _kerjakan_input_kredit(
+        self, path, kode, limit, ulang=False, sumber="total"
+    ):
         """Thread pekerja: jalankan isi_input_kredit.py untuk satu kode."""
         folder = os.path.dirname(os.path.abspath(path))
         penulis = _PenulisKeLog(
@@ -1414,7 +1491,7 @@ class AutoJasperApp:
         try:
             with contextlib.redirect_stdout(penulis):
                 log_file = isi_input_kredit.log_untuk(kode)
-                semua = isi_input_kredit.baca_excel(path, kode)
+                semua = isi_input_kredit.baca_excel(path, kode, sumber)
                 selesai = isi_input_kredit.sudah_ok(log_file)
                 sudah = len(selesai & {r["id"] for r in semua})
                 todo = (
@@ -1427,7 +1504,7 @@ class AutoJasperApp:
 
                 print(f"Versi aplikasi {__versi__}")
                 print(
-                    f"Kode {kode}: {len(semua)} baris punya Total, "
+                    f"Kode {kode}: {len(semua)} baris punya {sumber.title()}, "
                     f"{sudah} sudah OK di log kredit, {len(todo)} akan diproses "
                     + ("(proses ulang: status OK diabaikan)." if ulang else ".")
                 )
@@ -1441,7 +1518,10 @@ class AutoJasperApp:
                             "ulang."
                         )
                     else:
-                        print(f"Tidak ada baris ber-Total untuk kode {kode}.")
+                        print(
+                            f"Tidak ada baris ber-{sumber.title()} untuk "
+                            f"kode {kode}."
+                        )
                     return
 
                 isi_input_kredit.init_gui(None)
@@ -1486,6 +1566,7 @@ class AutoJasperApp:
         )
         self.btn_kredit_pilih.config(state=kondisi)
         self.cmb_kredit_kode.config(state="disabled" if aktif else "readonly")
+        self.cmb_kredit_sumber.config(state="disabled" if aktif else "readonly")
         self.ent_kredit_limit.config(state=kondisi)
         self.chk_kredit_ulang.config(state=kondisi)
         self.btn_kredit_stop.config(state="normal" if aktif else "disabled")
@@ -2229,16 +2310,32 @@ class AutoJasperApp:
                 "angka diformat ribuan/desimal, dan tabel yang terpotong ke "
                 "halaman berikutnya disambung tanpa mengulang judul.\n"
                 "PDF hasil scan (berupa gambar) ikut dibaca dengan OCR, jadi "
-                "prosesnya lebih lama - lihat Log Aktivitas."
+                "prosesnya lebih lama - lihat Log Aktivitas.\n"
+                "Halaman yang dikonversi bisa dibatasi, mis. 3 sampai 7."
             ),
             foreground="#777777",
             wraplength=440,
             justify="left",
         ).pack(anchor="w")
 
+        rentang = ttk.Frame(konversi)
+        rentang.pack(fill="x", pady=(8, 0))
+        ttk.Label(rentang, text="Halaman:").pack(side="left")
+        self.ent_pdf_mulai = ttk.Entry(rentang, width=5)
+        self.ent_pdf_mulai.insert(0, "1")
+        self.ent_pdf_mulai.pack(side="left", padx=(6, 0))
+        ttk.Label(rentang, text="sampai").pack(side="left", padx=4)
+        self.ent_pdf_akhir = ttk.Entry(rentang, width=5)
+        self.ent_pdf_akhir.pack(side="left")
+        ttk.Label(
+            rentang,
+            text="(kosong = semua halaman)",
+            foreground="#777777",
+        ).pack(side="left", padx=(6, 0))
+
         self._pdf_excel_berkas = []
         baris_tombol = ttk.Frame(konversi)
-        baris_tombol.pack(fill="x", pady=(8, 0))
+        baris_tombol.pack(fill="x", pady=(6, 0))
         self.btn_pdf_pilih = ttk.Button(
             baris_tombol,
             text="Pilih berkas PDF...",
@@ -2305,6 +2402,14 @@ class AutoJasperApp:
         """Meminta lokasi simpan, lalu mengonversi di latar belakang."""
         if not self._pdf_excel_berkas:
             return
+        try:
+            halaman_awal, halaman_akhir = pdf_ke_excel.urai_rentang(
+                f"{self.ent_pdf_mulai.get().strip() or '1'}-"
+                f"{self.ent_pdf_akhir.get().strip()}"
+            )
+        except ValueError as e:
+            messagebox.showwarning("Rentang Halaman", str(e))
+            return
         awal = os.path.splitext(os.path.basename(self._pdf_excel_berkas[0]))[0]
         tujuan = filedialog.asksaveasfilename(
             title="Simpan hasil sebagai Excel",
@@ -2319,14 +2424,22 @@ class AutoJasperApp:
         self.lbl_pdf_excel.config(text="Mengonversi... lihat Log Aktivitas.")
         threading.Thread(
             target=self._proses_konversi_pdf_excel,
-            args=(list(self._pdf_excel_berkas), tujuan),
+            args=(list(self._pdf_excel_berkas), tujuan, halaman_awal, halaman_akhir),
             daemon=True,
         ).start()
 
-    def _proses_konversi_pdf_excel(self, berkas, tujuan):
+    def _proses_konversi_pdf_excel(
+        self, berkas, tujuan, halaman_awal=None, halaman_akhir=None
+    ):
         """Thread pekerja: konversi PDF -> Excel, lalu lapor ke UI."""
         try:
-            info = pdf_ke_excel.konversi_berkas(berkas, tujuan, log=self.log)
+            info = pdf_ke_excel.konversi_berkas(
+                berkas,
+                tujuan,
+                log=self.log,
+                halaman_awal=halaman_awal,
+                halaman_akhir=halaman_akhir,
+            )
             pesan = (
                 f"Selesai: {info['tabel']} tabel dari {info['berkas']} berkas "
                 f"PDF ({info['halaman']} halaman)."
