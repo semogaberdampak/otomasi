@@ -2305,10 +2305,11 @@ class AutoJasperApp:
         ttk.Label(
             konversi,
             text=(
-                "Tabel di dalam PDF disalin ke Excel: satu sheet per berkas PDF, "
-                "judul kolom tebal dan dibekukan, lebar kolom mengikuti isi, "
-                "angka diformat ribuan/desimal, dan tabel yang terpotong ke "
-                "halaman berikutnya disambung tanpa mengulang judul.\n"
+                "Tabel di dalam PDF disalin ke Excel dengan format kolom tetap: "
+                "NO | PRODUK ID | NAMA PROD | HARGA | FISIK | TOTAL. Satu "
+                "sheet per berkas PDF, semua halaman berurutan di bawah satu "
+                "judul kolom, kolom dicocokkan dari nama judulnya, dan angka "
+                "diformat ribuan.\n"
                 "PDF hasil scan (berupa gambar) ikut dibaca dengan OCR, jadi "
                 "prosesnya lebih lama - lihat Log Aktivitas.\n"
                 "Halaman yang dikonversi bisa dibatasi, mis. 3 sampai 7."
@@ -2441,8 +2442,8 @@ class AutoJasperApp:
                 halaman_akhir=halaman_akhir,
             )
             pesan = (
-                f"Selesai: {info['tabel']} tabel dari {info['berkas']} berkas "
-                f"PDF ({info['halaman']} halaman)."
+                f"Selesai: {info['baris']} baris data dari {info['berkas']} "
+                f"berkas PDF ({info['halaman']} halaman, {info['tabel']} tabel)."
             )
             self.log(f"[XLSX] {pesan} {tujuan}")
             self._ui_queue.put(

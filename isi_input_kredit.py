@@ -146,7 +146,7 @@ SUMBER_ANGKA = ("total", "fisik")
 # nama yang sama dengan judul kolom pada PDF).
 ALIAS_KOLOM = {
     "produk id": ("produk id", "kode produk", "kode barang", "kode"),
-    "nama produk": ("nama produk", "nama barang", "nama"),
+    "nama produk": ("nama produk", "nama prod", "nama barang", "nama"),
     "harga": ("harga", "harga satuan"),
     "fisik": ("fisik", "stock fisik", "stok fisik", "jumlah fisik", "qty fisik"),
     "total": ("total", "jumlah", "total stok"),

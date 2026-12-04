@@ -5,17 +5,17 @@ Mengubah tabel di dalam berkas PDF menjadi Excel (.xlsx) yang rapi.
 
 Dipakai oleh bagian "Konversi PDF ke Excel" pada tab Pengaturan.
 
-Isi berkas hasil:
+Isi berkas hasil (mengikuti berkas "FORMAT otomasi.xlsx"):
 - Satu sheet per berkas PDF (nama sheet = nama berkas PDF).
-- Setiap tabel di halaman ditulis berurutan, didahului judul
-  "Halaman N - Tabel K", sehingga tabel tidak saling menempel.
-- Baris pertama tabel dianggap judul kolom: ditebalkan, diberi latar, dan
-  dibekukan (freeze pane).
-- Tabel lanjutan (judul kolomnya sama persis dengan tabel sebelumnya pada
-  berkas yang sama, mis. tabel yang terpotong ke halaman berikutnya)
-  disambung tanpa mengulang judul kolom.
-- Lebar kolom dihitung dari isi, angka dirapikan ke kanan dan diberi format
-  ribuan/desimal, semua sel memakai garis tipis dan teks terlipat.
+- Baris 1 setiap sheet selalu judul kolom tetap:
+  NO | PRODUK ID | NAMA PROD | HARGA | FISIK | TOTAL  (dibekukan/di-freeze).
+- Semua tabel dari semua halaman ditulis berurutan di bawah judul itu; tidak
+  ada baris judul "Halaman N - Tabel K" dan judul kolom tidak diulang.
+- Kolom PDF dipetakan ke 6 kolom tetap lewat nama judul kolomnya ("PRODUK ID",
+  "Nama Produk", "Total", ...). Bila judul kolom tidak terbaca, urutan kolom
+  PDF dipakai apa adanya. Kolom lain di luar 6 kolom itu dibuang.
+- Isi angka diberi format ribuan/desimal; tulisan hitung seperti "12+3" pada
+  kolom Fisik dibiarkan sebagai teks agar bisa dihitung saat diinput.
 
 Pembacaan PDF memakai PyMuPDF (`page.find_tables()`); halaman hasil scan
 (gambar tanpa teks) dibaca dengan OCR lewat `rapidocr_onnxruntime` bila
@@ -32,16 +32,53 @@ import re
 
 import pymupdf
 from openpyxl import Workbook
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.styles import Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 
-LEBAR_MIN = 9
-LEBAR_MAKS = 55
-WARNA_JUDUL = "1F4E79"
-WARNA_KEPALA = "DDEBF7"
+# Kolom hasil Excel: sama dengan berkas "FORMAT otomasi.xlsx".
+KOLOM_FINAL = ("NO", "PRODUK ID", "NAMA PROD", "HARGA", "FISIK", "TOTAL")
+LEBAR_FINAL = (6, 14, 42, 12, 10, 12)
 WARNA_GARIS = "BFBFBF"
 
-RE_ANGKA = re.compile(r"^-?\d{1,3}(?:\.\d{3})*(?:,\d+)?$")
+# Nama kolom di PDF -> kolom tetap di atas. Dicocokkan tanpa spasi/tanda baca,
+# jadi "PRODUK ID", "Produk_Id" dan "PRODUKID" sama-sama dikenali.
+ALIAS_KOLOM = {
+    0: ("no", "nomor", "nomor urut", "no urut", "urut"),
+    1: (
+        "produk id",
+        "product id",
+        "kode produk",
+        "kode barang",
+        "kode",
+        "barcode",
+        "id",
+    ),
+    2: (
+        "nama prod",
+        "nama produk",
+        "nama barang",
+        "nama",
+        "produk",
+        "barang",
+        "deskripsi",
+        "item",
+    ),
+    3: ("harga", "harga jual", "harga satuan", "harga rp", "hj"),
+    4: (
+        "fisik",
+        "stock fisik",
+        "stok fisik",
+        "jumlah fisik",
+        "qty fisik",
+        "qty",
+        "fisik stok",
+    ),
+    5: ("total", "jumlah", "total harga", "total stok", "subtotal"),
+}
+
+# Angka biasa ("12000") atau berpenanda ribuan ("1.200"), boleh berdesimal
+# ("12,5"). Tulisan hitung seperti "12+3" bukan angka dan dibiarkan teks.
+RE_ANGKA = re.compile(r"^-?(?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d+)?$")
 
 # Urutan cara mendeteksi tabel pada satu halaman. Sebagian PDF (mis. cetakan
 # Jasper/sistem gudang) menggambar tabel tanpa garis, atau garisnya berupa
@@ -120,6 +157,57 @@ def _angka(teks):
         return float(nilai.replace(",", ".")) if "," in teks else int(nilai)
     except ValueError:
         return None
+
+
+def _kunci_nama(teks):
+    """Kunci pencocokan nama kolom: hanya huruf/angka, huruf kecil semua."""
+    return re.sub(r"[^0-9a-z]+", "", str(teks or "").lower())
+
+
+def _peta_kolom(kepala):
+    """Indeks kolom PDF -> indeks kolom tetap, dicocokkan dari judul kolom.
+
+    Nama yang sama persis didahulukan, lalu nama yang termuat di dalamnya
+    (mis. "Harga (Rp)" -> Harga). Tiap kolom tetap hanya diisi satu kali.
+    """
+    calon = []
+    for nomor, teks in enumerate(kepala or []):
+        kunci = _kunci_nama(teks)
+        if not kunci:
+            continue
+        for target, daftar in ALIAS_KOLOM.items():
+            for alias in daftar:
+                nama = _kunci_nama(alias)
+                if not nama:
+                    continue
+                if kunci == nama:
+                    calon.append((100 + len(nama), nomor, target))
+                elif len(nama) >= 3 and nama in kunci:
+                    calon.append((len(nama), nomor, target))
+    calon.sort(reverse=True)
+    peta, dipakai = {}, set()
+    for _, nomor, target in calon:
+        if nomor in peta or target in dipakai:
+            continue
+        peta[nomor] = target
+        dipakai.add(target)
+    return peta
+
+
+def _peta_urut(jumlah):
+    """Peta cadangan: kolom PDF dipakai sesuai urutan (NO, PRODUK ID, ...)."""
+    return {i: i for i in range(min(jumlah, len(KOLOM_FINAL)))}
+
+
+def _isi_final(baris, peta):
+    """Isi satu baris PDF yang sudah ditempatkan pada 6 kolom tetap."""
+    isi = [""] * len(KOLOM_FINAL)
+    for nomor, teks in enumerate(baris):
+        target = peta.get(nomor)
+        if target is None or not teks:
+            continue
+        isi[target] = (isi[target] + " " + teks).strip() if isi[target] else teks
+    return isi
 
 
 def _kepala_tabel(baris):
@@ -335,50 +423,29 @@ def _nama_sheet(nama_berkas, dipakai):
     return nama
 
 
-def _tulis_baris(ws, nomor, isi, tebal=False, latar=None):
-    """Menulis satu baris sel lengkap dengan garis, lipatan, dan angka."""
+def _tulis_kepala(ws):
+    """Baris judul kolom tetap di baris 1 (sama dengan FORMAT otomasi.xlsx)."""
+    for kolom, nama in enumerate(KOLOM_FINAL, 1):
+        sel = ws.cell(row=1, column=kolom, value=nama)
+        sel.border = KOTAK
+    ws.freeze_panes = "A2"
+
+
+def _tulis_baris(ws, nomor, isi):
+    """Menulis satu baris data: garis tipis, angka rata kanan & berformat."""
     for kolom, teks in enumerate(isi, 1):
         nilai = _angka(teks)
-        sel = ws.cell(row=nomor, column=kolom, value=nilai if nilai is not None else teks)
+        sel = ws.cell(row=nomor, column=kolom, value=nilai if nilai is not None else (teks or None))
         sel.border = KOTAK
-        sel.font = Font(bold=tebal, color=WARNA_JUDUL if tebal else None)
-        if latar:
-            sel.fill = PatternFill("solid", fgColor=latar)
         if nilai is not None:
             sel.number_format = "#,##0" if isinstance(nilai, int) else "#,##0.00"
-            sel.alignment = Alignment(horizontal="right", vertical="top")
-        else:
-            sel.alignment = Alignment(vertical="top", wrap_text=True)
+            sel.alignment = Alignment(horizontal="right")
 
 
-def _tulis_tabel(ws, baris, peta_lebar, mulai):
-    """Menulis satu tabel mulai baris `mulai`; return baris berikutnya."""
-    jumlah_kolom = max(len(r) for r in baris)
-    for nomor_kolom in range(jumlah_kolom):
-        for r in baris:
-            isi = r[nomor_kolom] if nomor_kolom < len(r) else ""
-            if len(isi) > peta_lebar.get(nomor_kolom, 0):
-                peta_lebar[nomor_kolom] = len(isi)
-    for r in baris:
-        r += [""] * (jumlah_kolom - len(r))
-    for i, r in enumerate(baris):
-        _tulis_baris(
-            ws,
-            mulai + i,
-            r,
-            tebal=(i == 0),
-            latar=WARNA_KEPALA if i == 0 else None,
-        )
-    return mulai + len(baris)
-
-
-def _atur_lebar_kolom(ws, peta_lebar):
-    """Mengatur lebar kolom berdasarkan isi (dibatasi agar tetap terbaca)."""
-    for kolom in range(max(peta_lebar) + 1 if peta_lebar else 0):
-        lebar = peta_lebar.get(kolom, LEBAR_MIN) + 2
-        ws.column_dimensions[get_column_letter(kolom + 1)].width = max(
-            LEBAR_MIN, min(LEBAR_MAKS, lebar)
-        )
+def _atur_lebar_kolom(ws):
+    """Lebar kolom tetap supaya tidak berubah-ubah antarberkas."""
+    for kolom, lebar in enumerate(LEBAR_FINAL, 1):
+        ws.column_dimensions[get_column_letter(kolom)].width = lebar
 
 
 def rentang_halaman(halaman_awal, halaman_akhir, jumlah_halaman):
@@ -391,15 +458,14 @@ def rentang_halaman(halaman_awal, halaman_akhir, jumlah_halaman):
 
 
 def _susun_berkas(pdf_path, ws, log, halaman_awal=1, halaman_akhir=None):
-    """Menulis tabel satu PDF ke sheet; return (halaman, tabel, berteks, ocr)."""
+    """Menulis isi satu PDF ke sheet; return (halaman, tabel, baris, berteks, ocr)."""
     jumlah_halaman = 0
     ada_teks = False
     ocr_dipakai = False
     jumlah_tabel = 0
-    peta_lebar = {}
-    kepala_sebelum = []
-    baris_kepala_pertama = None
-    baris = 1  # baris berikutnya yang boleh ditulis
+    jumlah_baris = 0
+    baris = 2  # baris 1 dipakai judul kolom tetap
+    _tulis_kepala(ws)
 
     with pymupdf.open(pdf_path) as doc:
         rentang = rentang_halaman(halaman_awal, halaman_akhir, doc.page_count)
@@ -408,7 +474,7 @@ def _susun_berkas(pdf_path, ws, log, halaman_awal=1, halaman_akhir=None):
                 f"  Halaman {halaman_awal}-{halaman_akhir or halaman_awal} "
                 f"di luar jangkauan: berkas ini {doc.page_count} halaman."
             )
-            return 0, 0, False, False
+            return 0, 0, 0, False, False
         awal, akhir = rentang
         if (awal, akhir) != (1, doc.page_count):
             log(f"  Halaman yang dibaca: {awal}-{akhir} dari {doc.page_count}.")
@@ -428,42 +494,38 @@ def _susun_berkas(pdf_path, ws, log, halaman_awal=1, halaman_akhir=None):
                 log(f"  Hal {nomor_halaman}: tidak ada tabel, dilewati.")
                 continue
             for nomor_tabel, isi_pdf in enumerate(tabel, 1):
+                jumlah_kolom = max(len(r) for r in isi_pdf)
+                kepala = isi_pdf[0] if _kepala_tabel(isi_pdf) else []
+                peta = _peta_kolom(kepala)
+                if len(peta) < KOLOM_MIN:
+                    peta = _peta_urut(jumlah_kolom)
+                    log(
+                        f"  Hal {nomor_halaman} tabel {nomor_tabel}: judul "
+                        "kolom tidak dikenali, kolom dipakai sesuai urutan."
+                    )
+                isi = isi_pdf[1:] if kepala else isi_pdf
+                ditulis = 0
+                for r in isi:
+                    if kepala and [_rapikan_sel(s) for s in r] == [
+                        _rapikan_sel(s) for s in kepala
+                    ]:
+                        continue  # judul kolom yang terulang
+                    isi_baru = _isi_final(r, peta)
+                    if sum(1 for s in isi_baru if s) < KOLOM_MIN:
+                        continue  # baris judul/kaki halaman
+                    _tulis_baris(ws, baris, isi_baru)
+                    baris += 1
+                    ditulis += 1
                 log(
                     f"  Hal {nomor_halaman} tabel {nomor_tabel}: "
-                    f"{len(isi_pdf)} baris x "
-                    f"{max(len(r) for r in isi_pdf)} kolom."
+                    f"{len(isi_pdf)} baris x {jumlah_kolom} kolom "
+                    f"-> {ditulis} baris."
                 )
-                kepala = []
-                if _kepala_tabel(isi_pdf):
-                    kepala = isi_pdf[0]
-                else:
-                    log(
-                        f"  Hal {nomor_halaman} tabel {nomor_tabel}: "
-                        "tanpa judul kolom."
-                    )
-                lanjutan = bool(kepala) and kepala == kepala_sebelum
-                kepala_sebelum = kepala or kepala_sebelum
-                isi = isi_pdf[1:] if lanjutan and kepala else isi_pdf
-
-                # Baris kosong pemisah antartabel (tidak sesudah tabel terakhir).
-                if jumlah_tabel:
-                    baris += 1
-                judul = ws.cell(
-                    row=baris,
-                    column=1,
-                    value=f"Halaman {nomor_halaman} - Tabel {nomor_tabel}",
-                )
-                judul.font = Font(bold=True, size=11, color=WARNA_JUDUL)
-                if baris_kepala_pertama is None:
-                    baris_kepala_pertama = baris + 1 if kepala else None
-                baris = _tulis_tabel(ws, isi, peta_lebar, baris + 1)
                 jumlah_tabel += 1
+                jumlah_baris += ditulis
 
-    if baris_kepala_pertama:
-        ws.freeze_panes = f"A{baris_kepala_pertama + 1}"
-    _atur_lebar_kolom(ws, peta_lebar)
-    ws.sheet_view.showGridLines = False
-    return jumlah_halaman, jumlah_tabel, ada_teks, ocr_dipakai
+    _atur_lebar_kolom(ws)
+    return jumlah_halaman, jumlah_tabel, jumlah_baris, ada_teks, ocr_dipakai
 
 
 def konversi_berkas(
@@ -493,24 +555,25 @@ def konversi_berkas(
 
     wb = Workbook()
     wb.remove(wb.active)
-    total_halaman = total_tabel = 0
+    total_halaman = total_tabel = total_baris = 0
     ada_teks = ocr_dipakai = False
     for pdf_path in daftar:
         nama = os.path.basename(pdf_path)
         log(f"[PDF] {nama}")
         ws = wb.create_sheet(_nama_sheet(nama, wb.sheetnames))
-        halaman, tabel, berteks, berocr = _susun_berkas(
+        halaman, tabel, jumlah_baris, berteks, berocr = _susun_berkas(
             pdf_path, ws, log, halaman_awal, halaman_akhir
         )
         total_halaman += halaman
         total_tabel += tabel
+        total_baris += jumlah_baris
         ada_teks = ada_teks or berteks
         ocr_dipakai = ocr_dipakai or berocr
         if tabel == 0:
             wb.remove(ws)
             log(f"  Tidak ada tabel di {nama}.")
         else:
-            log(f"  {halaman} halaman, {tabel} tabel.")
+            log(f"  {halaman} halaman, {tabel} tabel, {jumlah_baris} baris data.")
 
     if total_tabel == 0:
         saran = ""
@@ -550,6 +613,7 @@ def konversi_berkas(
         "berkas": len(daftar),
         "halaman": total_halaman,
         "tabel": total_tabel,
+        "baris": total_baris,
         "xlsx": xlsx_path,
     }
 
