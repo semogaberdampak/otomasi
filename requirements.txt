@@ -5,6 +5,9 @@ opencv-python==5.0.0.93
 pymupdf==2.1
 tkcalendar==1.6.1
 openpyxl==3.1.5
+# Dipakai konversi PDF ke Excel untuk membaca PDF hasil scan (gambar).
+rapidocr-onnxruntime==1.2.3
+onnxruntime==1.32.0
 # Dipakai tab Input Konsi (isi_stok_opname.py).
 pygetwindow==0.0.9
 pytesseract==0.3.13

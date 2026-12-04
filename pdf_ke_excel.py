@@ -17,8 +17,9 @@ Isi berkas hasil:
 - Lebar kolom dihitung dari isi, angka dirapikan ke kanan dan diberi format
   ribuan/desimal, semua sel memakai garis tipis dan teks terlipat.
 
-Pembacaan PDF memakai PyMuPDF (`page.find_tables()`), penulisan memakai
-openpyxl - keduanya sudah ada di requirements.txt.
+Pembacaan PDF memakai PyMuPDF (`page.find_tables()`); halaman hasil scan
+(gambar tanpa teks) dibaca dengan OCR lewat `rapidocr_onnxruntime` bila
+terpasang. Penulisan memakai openpyxl.
 
 Cara pakai dari cmd:
     python pdf_ke_excel.py "D:\\\\folder\\\\laporan.pdf"
@@ -47,6 +48,12 @@ RE_ANGKA = re.compile(r"^-?\d{1,3}(?:\.\d{3})*(?:,\d+)?$")
 STRATEGI_TABEL = ("lines_strict", "lines", "text")
 KOLOM_MIN = 2
 BARIS_MIN = 2
+
+# Pembacaan PDF hasil scan (halaman berisi gambar, tanpa teks).
+OCR_DPI = 300
+OCR_TOLERANSI_BARIS = 0.5  # fraksi tinggi huruf untuk menganggap satu baris
+OCR_JARAK_KOLOM = 8.0  # titik PDF: jarak pemisah antarkolom
+_ocr = None  # None = belum dicoba, False = tidak tersedia
 
 _GARIS = Side(style="thin", color=WARNA_GARIS)
 KOTAK = Border(left=_GARIS, right=_GARIS, top=_GARIS, bottom=_GARIS)
@@ -117,6 +124,170 @@ def _kepala_tabel(baris):
         return False
     angka = sum(1 for s in isi if _angka(s) is not None)
     return angka * 2 < len(isi)
+
+
+def _mesin_ocr():
+    """Mesin OCR (RapidOCR) bila terpasang, selain itu None.
+
+    RapidOCR dipakai karena hanya butuh pip (tanpa program tambahan) dan
+    ikut membawa modelnya. Pustaka dimuat sekali saja per proses.
+    """
+    global _ocr
+    if _ocr is None:
+        try:
+            from rapidocr_onnxruntime import RapidOCR
+
+            _ocr = RapidOCR()
+        except Exception:
+            _ocr = False
+    return _ocr or None
+
+
+def _potongan_ocr(halaman):
+    """Teks hasil OCR satu halaman: daftar (teks, x0, y0, x1, y1) di titik PDF."""
+    mesin = _mesin_ocr()
+    if mesin is None or halaman.rotation % 360:
+        return []
+    try:
+        import numpy as np
+
+        pix = halaman.get_pixmap(dpi=OCR_DPI)
+        gambar = np.frombuffer(pix.samples, dtype=np.uint8).reshape(
+            pix.height, pix.width, pix.n
+        )
+        if pix.n == 4:
+            gambar = gambar[:, :, :3]
+        hasil, _ = mesin(gambar)
+    except Exception:
+        return []
+    skala = 72.0 / OCR_DPI
+    potongan = []
+    for isi in hasil or []:
+        titik, teks, _skor = isi
+        teks = _rapikan_sel(teks)
+        if not teks:
+            continue
+        xs = [p[0] for p in titik]
+        ys = [p[1] for p in titik]
+        potongan.append(
+            (teks, min(xs) * skala, min(ys) * skala, max(xs) * skala, max(ys) * skala)
+        )
+    return potongan
+
+
+def _kelompok_baris(potongan):
+    """Mengelompokkan potongan teks OCR menjadi baris visual (atas ke bawah)."""
+    baris = []
+    for p in sorted(potongan, key=lambda p: (p[2] + p[4]) / 2):
+        tengah = (p[2] + p[4]) / 2
+        tinggi = max(p[4] - p[2], 1.0)
+        if baris:
+            atas = baris[-1]
+            batas = max(tinggi, atas["tinggi"]) * OCR_TOLERANSI_BARIS
+            if abs(tengah - atas["tengah"]) <= batas:
+                atas["isi"].append(p)
+                atas["tengah"] = sum(
+                    (q[2] + q[4]) / 2 for q in atas["isi"]
+                ) / len(atas["isi"])
+                atas["tinggi"] = max(atas["tinggi"], tinggi)
+                continue
+        baris.append({"tengah": tengah, "tinggi": tinggi, "isi": [p]})
+    for b in baris:
+        b["isi"].sort(key=lambda p: p[1])
+        b["atas"] = min(p[2] for p in b["isi"])
+        b["bawah"] = max(p[4] for p in b["isi"])
+    return baris
+
+
+def _kolom_ocr(potongan):
+    """Menentukan batas kolom dari posisi mendatar potongan teks OCR."""
+    kolom = []
+    for p in sorted(potongan, key=lambda p: p[1]):
+        for k in kolom:
+            if p[1] <= k[1] + OCR_JARAK_KOLOM and p[3] >= k[0]:
+                k[0] = min(k[0], p[1])
+                k[1] = max(k[1], p[3])
+                break
+        else:
+            kolom.append([p[1], p[3]])
+    return sorted(kolom, key=lambda k: k[0])
+
+
+def _kolom_potongan(p, kolom):
+    """Nomor kolom dengan tumpang-tindih terbesar terhadap potongan teks."""
+    terbaik, luas = 0, -1.0
+    for nomor, (kiri, kanan) in enumerate(kolom):
+        tumpang = min(p[3], kanan) - max(p[1], kiri)
+        if tumpang > luas:
+            terbaik, luas = nomor, tumpang
+    return terbaik
+
+
+def _baris_matriks(baris_ocr, kolom):
+    """Mengubah baris OCR menjadi sel sesuai kolom, beserta posisi vertikalnya."""
+    hasil = []
+    for b in baris_ocr:
+        sel = [""] * len(kolom)
+        for p in b["isi"]:
+            nomor = _kolom_potongan(p, kolom)
+            sel[nomor] = (sel[nomor] + " " + p[0]).strip()
+        hasil.append(
+            {"sel": sel, "atas": b["atas"], "bawah": b["bawah"], "tinggi": b["tinggi"]}
+        )
+    return hasil
+
+
+def _gabung_baris_terlipat(baris):
+    """Menyambung baris lanjutan dari sel yang teksnya terlipat dua baris.
+
+    OCR membaca tiap baris cetak sebagai baris tersendiri, sehingga sel yang
+    terlipat (mis. nama barang dua baris) muncul sebagai baris tambahan yang
+    hanya berisi satu sel. Baris seperti itu ditempelkan ke baris di atasnya
+    bila letaknya rapat dan kolomnya sama.
+    """
+    hasil = []
+    for b in baris:
+        isi = [i for i, s in enumerate(b["sel"]) if s]
+        if hasil and len(isi) == 1 and hasil[-1]["sel"][isi[0]]:
+            atas = hasil[-1]
+            if b["atas"] - atas["bawah"] < max(atas["tinggi"], b["tinggi"]):
+                i = isi[0]
+                atas["sel"][i] = (atas["sel"][i] + " " + b["sel"][i]).strip()
+                atas["bawah"] = b["bawah"]
+                continue
+        hasil.append(b)
+    return hasil
+
+
+def _buang_baris_pinggiran(matriks):
+    """Membuang baris judul/kaki halaman yang hanya punya satu isian."""
+    while matriks and sum(1 for s in matriks[0] if s) < KOLOM_MIN:
+        matriks.pop(0)
+    while matriks and sum(1 for s in matriks[-1] if s) < KOLOM_MIN:
+        matriks.pop()
+    return matriks
+
+
+def _tabel_ocr(halaman):
+    """Membaca satu halaman gambar (hasil scan) lalu menyusunnya jadi tabel."""
+    potongan = _potongan_ocr(halaman)
+    if not potongan:
+        return []
+    baris_ocr = _kelompok_baris(potongan)
+    # Kolom dihitung dari baris berisi beberapa potongan saja; judul halaman
+    # yang memanjang bisa menutupi beberapa kolom sekaligus.
+    isi_baris = [p for b in baris_ocr if len(b["isi"]) >= KOLOM_MIN for p in b["isi"]]
+    kolom = _kolom_ocr(isi_baris or potongan)
+    if len(kolom) < KOLOM_MIN:
+        return []
+    matriks = [
+        b["sel"] for b in _gabung_baris_terlipat(_baris_matriks(baris_ocr, kolom))
+    ]
+    matriks = _buang_kolom_kosong(matriks)
+    matriks = _buang_baris_pinggiran(matriks)
+    if len(matriks) < BARIS_MIN or max(len(r) for r in matriks) < KOLOM_MIN:
+        return []
+    return [matriks]
 
 
 def _tabel_halaman(halaman):
@@ -207,6 +378,7 @@ def _susun_berkas(pdf_path, ws, log):
     """Menulis semua tabel satu PDF ke sheet; return (halaman, tabel, berteks)."""
     jumlah_halaman = 0
     ada_teks = False
+    ocr_dipakai = False
     jumlah_tabel = 0
     peta_lebar = {}
     kepala_sebelum = []
@@ -216,9 +388,15 @@ def _susun_berkas(pdf_path, ws, log):
     with pymupdf.open(pdf_path) as doc:
         for nomor_halaman, halaman in enumerate(doc, 1):
             jumlah_halaman += 1
-            if not ada_teks and halaman.get_text().strip():
-                ada_teks = True
+            berteks = bool(halaman.get_text().strip())
+            ada_teks = ada_teks or berteks
             tabel = _tabel_halaman(halaman)
+            if not tabel and not berteks:
+                log(f"  Hal {nomor_halaman}: berupa gambar, dibaca dengan OCR...")
+                tabel = _tabel_ocr(halaman)
+                if tabel:
+                    ada_teks = True
+                    ocr_dipakai = True
             if not tabel:
                 log(f"  Hal {nomor_halaman}: tidak ada tabel, dilewati.")
                 continue
@@ -253,7 +431,7 @@ def _susun_berkas(pdf_path, ws, log):
         ws.freeze_panes = f"A{baris_kepala_pertama + 1}"
     _atur_lebar_kolom(ws, peta_lebar)
     ws.sheet_view.showGridLines = False
-    return jumlah_halaman, jumlah_tabel, ada_teks
+    return jumlah_halaman, jumlah_tabel, ada_teks, ocr_dipakai
 
 
 def konversi_berkas(daftar_pdf, xlsx_path, log=print):
@@ -269,15 +447,16 @@ def konversi_berkas(daftar_pdf, xlsx_path, log=print):
     wb = Workbook()
     wb.remove(wb.active)
     total_halaman = total_tabel = 0
-    ada_teks = False
+    ada_teks = ocr_dipakai = False
     for pdf_path in daftar:
         nama = os.path.basename(pdf_path)
         log(f"[PDF] {nama}")
         ws = wb.create_sheet(_nama_sheet(nama, wb.sheetnames))
-        halaman, tabel, berteks = _susun_berkas(pdf_path, ws, log)
+        halaman, tabel, berteks, berocr = _susun_berkas(pdf_path, ws, log)
         total_halaman += halaman
         total_tabel += tabel
         ada_teks = ada_teks or berteks
+        ocr_dipakai = ocr_dipakai or berocr
         if tabel == 0:
             wb.remove(ws)
             log(f"  Tidak ada tabel di {nama}.")
@@ -293,11 +472,19 @@ def konversi_berkas(daftar_pdf, xlsx_path, log=print):
                 "opsi \"Print to PDF\" biasa, atau kirim berkasnya ke "
                 "pembuat aplikasi agar cara pembacaannya disesuaikan."
             )
+        if _mesin_ocr() is None:
+            raise ValueError(
+                "Isi PDF ini berupa gambar (hasil scan/foto), sehingga teksnya "
+                "perlu dibaca dengan OCR.\n\n"
+                "Pembaca OCR belum terpasang. Tutup aplikasi, klik "
+                "launch.bat sekali agar pustaka OCR ikut terpasang, lalu "
+                "coba lagi."
+            )
         raise ValueError(
-            "Isi PDF ini berupa gambar (hasil scan/foto), sehingga tidak ada "
-            "teks dan tabel yang bisa diambil.\n\n"
-            "Perlu dikenali dulu dengan OCR, atau minta berkas PDF asli yang "
-            "teksnya masih bisa dipilih."
+            "Isi PDF ini berupa gambar (hasil scan/foto). OCR sudah dicoba, "
+            "tetapi tabelnya tidak berhasil dikenali.\n\n"
+            "Pastikan hasil scan cukup tajam dan tidak miring, atau minta "
+            "berkas PDF asli yang teksnya masih bisa dipilih."
         )
 
     wb.save(xlsx_path)

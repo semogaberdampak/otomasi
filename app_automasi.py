@@ -2227,7 +2227,9 @@ class AutoJasperApp:
                 "Tabel di dalam PDF disalin ke Excel: satu sheet per berkas PDF, "
                 "judul kolom tebal dan dibekukan, lebar kolom mengikuti isi, "
                 "angka diformat ribuan/desimal, dan tabel yang terpotong ke "
-                "halaman berikutnya disambung tanpa mengulang judul."
+                "halaman berikutnya disambung tanpa mengulang judul.\n"
+                "PDF hasil scan (berupa gambar) ikut dibaca dengan OCR, jadi "
+                "prosesnya lebih lama - lihat Log Aktivitas."
             ),
             foreground="#777777",
             wraplength=440,
