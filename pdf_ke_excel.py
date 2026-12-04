@@ -19,7 +19,8 @@ Isi berkas hasil (mengikuti berkas "FORMAT otomasi.xlsx"):
 
 Pembacaan PDF memakai PyMuPDF (`page.find_tables()`); halaman hasil scan
 (gambar tanpa teks) dibaca dengan OCR lewat `rapidocr_onnxruntime` bila
-terpasang. Penulisan memakai openpyxl.
+terpasang, dan kemiringan halaman scan diukur lalu dikoreksi sebelum baris
+dan kolom disusun. Penulisan memakai openpyxl.
 
 Cara pakai dari cmd:
     python pdf_ke_excel.py "D:\\\\folder\\\\laporan.pdf"
@@ -27,6 +28,7 @@ Cara pakai dari cmd:
     python pdf_ke_excel.py laporan.pdf --halaman 3-7
 """
 import argparse
+import math
 import os
 import re
 
@@ -91,6 +93,15 @@ BARIS_MIN = 2
 OCR_DPI = 300
 OCR_TOLERANSI_BARIS = 0.5  # fraksi tinggi huruf untuk menganggap satu baris
 OCR_JARAK_KOLOM = 8.0  # titik PDF: jarak pemisah antarkolom
+OCR_JARAK_AWAL = 6.0  # titik PDF: beda tepi kiri yang masih dianggap satu kolom
+OCR_MAKS_MIRING = 5.0  # derajat kemiringan halaman scan yang dikoreksi
+OCR_LANGKAH_MIRING = 0.2  # ketelitian pencarian sudut kemiringan
+# Batas keyakinan OCR. Bawaan RapidOCR (0,5) membuang sel yang isinya satu
+# digit ("5", "8") karena skornya rendah, padahal di form stok opname sel
+# seperti itu justru yang penting.
+OCR_SKOR_MIN = 0.3
+OCR_BOX_MIN = 0.35
+OCR_MIRING_MIN = 0.1  # derajat: di bawah ini dianggap lurus
 _ocr = None  # None = belum dicoba, False = tidak tersedia
 
 _GARIS = Side(style="thin", color=WARNA_GARIS)
@@ -238,11 +249,72 @@ def _mesin_ocr():
     return _ocr or None
 
 
+def _abu(gambar):
+    """Satu saluran keabuan dari larik gambar RGB/RGBA."""
+    if gambar.ndim == 2:
+        return gambar
+    return gambar[:, :, :3].mean(axis=2)
+
+
+def _sudut_miring(gambar):
+    """Perkiraan kemiringan halaman (derajat) dari larik keabuan.
+
+    Hasil scan jarang lurus sempurna. Baris teks yang rata menghasilkan
+    proyeksi mendatar paling tajam (paling sedikit baris kosong di antaranya),
+    jadi sudut yang membuat baris paling rapat itulah kemiringannya.
+    """
+    try:
+        import numpy as np
+
+        langkah = max(1, gambar.shape[1] // 900)
+        gelap = gambar[::langkah, ::langkah] < 160
+        ys, xs = np.nonzero(gelap)
+        if len(xs) < 500:
+            return 0.0
+        xs = xs.astype(np.float32)
+        ys = ys.astype(np.float32)
+        terbaik, sudut_terbaik = -1.0, 0.0
+        for sudut in np.arange(
+            -OCR_MAKS_MIRING, OCR_MAKS_MIRING + 1e-9, OCR_LANGKAH_MIRING
+        ):
+            baris = ys - xs * math.tan(math.radians(float(sudut)))
+            rapat = np.bincount(
+                (baris - baris.min()).astype(np.int32)
+            ).astype(np.float64)
+            skor = float((rapat ** 2).sum())
+            if skor > terbaik:
+                terbaik, sudut_terbaik = skor, float(sudut)
+        return sudut_terbaik
+    except Exception:
+        return 0.0
+
+
+def _luruskan_kotak(kotak, sudut, lebar, tinggi):
+    """Menggeser kotak hasil OCR seolah gambar diputar tegak sebesar `sudut`."""
+    if not sudut:
+        return kotak
+    x0, y0, x1, y1 = kotak
+    tengah_x = (x0 + x1) / 2 - lebar / 2
+    tengah_y = (y0 + y1) / 2 - tinggi / 2
+    rad = math.radians(-sudut)
+    cos, sin = math.cos(rad), math.sin(rad)
+    baru_x = tengah_x * cos - tengah_y * sin + lebar / 2
+    baru_y = tengah_x * sin + tengah_y * cos + tinggi / 2
+    setengah_lebar = (x1 - x0) / 2
+    setengah_tinggi = (y1 - y0) / 2
+    return (
+        baru_x - setengah_lebar,
+        baru_y - setengah_tinggi,
+        baru_x + setengah_lebar,
+        baru_y + setengah_tinggi,
+    )
+
+
 def _potongan_ocr(halaman):
-    """Teks hasil OCR satu halaman: daftar (teks, x0, y0, x1, y1) di titik PDF."""
+    """Teks hasil OCR satu halaman: (daftar (teks, x0, y0, x1, y1), sudut)."""
     mesin = _mesin_ocr()
     if mesin is None or halaman.rotation % 360:
-        return []
+        return [], 0.0
     try:
         import numpy as np
 
@@ -252,9 +324,12 @@ def _potongan_ocr(halaman):
         )
         if pix.n == 4:
             gambar = gambar[:, :, :3]
-        hasil, _ = mesin(gambar)
+        hasil, _ = mesin(gambar, text_score=OCR_SKOR_MIN, box_thresh=OCR_BOX_MIN)
     except Exception:
-        return []
+        return [], 0.0
+    sudut = _sudut_miring(_abu(gambar))
+    if abs(sudut) < OCR_MIRING_MIN:
+        sudut = 0.0
     skala = 72.0 / OCR_DPI
     potongan = []
     for isi in hasil or []:
@@ -264,10 +339,18 @@ def _potongan_ocr(halaman):
             continue
         xs = [p[0] for p in titik]
         ys = [p[1] for p in titik]
+        kotak = (min(xs), min(ys), max(xs), max(ys))
+        kotak = _luruskan_kotak(kotak, sudut, pix.width, pix.height)
         potongan.append(
-            (teks, min(xs) * skala, min(ys) * skala, max(xs) * skala, max(ys) * skala)
+            (
+                teks,
+                kotak[0] * skala,
+                kotak[1] * skala,
+                kotak[2] * skala,
+                kotak[3] * skala,
+            )
         )
-    return potongan
+    return potongan, sudut
 
 
 def _kelompok_baris(potongan):
@@ -295,7 +378,30 @@ def _kelompok_baris(potongan):
 
 
 def _kolom_ocr(potongan):
-    """Menentukan batas kolom dari posisi mendatar potongan teks OCR."""
+    """Batas kolom dari posisi mendatar potongan teks OCR.
+
+    Kolom dikenali dari titik mulai teks (tepi kiri) yang berulang di banyak
+    baris. Tepi kanan sengaja tidak dipakai: nama barang yang panjang bisa
+    menyeberang ke kolom sebelah dan dulu membuat dua kolom menyatu.
+    """
+    kiri = sorted(p[1] for p in potongan)
+    kelompok = []
+    for x in kiri:
+        if kelompok and x - kelompok[-1][-1] <= OCR_JARAK_AWAL:
+            kelompok[-1].append(x)
+        else:
+            kelompok.append([x])
+    # Posisi yang muncul sekali saja (teks nyasar/judul) tidak dijadikan kolom.
+    awal = sorted(min(g) for g in kelompok if len(g) >= 2)
+    if len(awal) < KOLOM_MIN:
+        return _kolom_tumpang(potongan)
+    kanan = max(p[3] for p in potongan)
+    batas = [(awal[i], awal[i + 1]) for i in range(len(awal) - 1)] + [(awal[-1], kanan)]
+    return batas
+
+
+def _kolom_tumpang(potongan):
+    """Cara cadangan: kolom dari teks yang saling bertumpang-tindih."""
     kolom = []
     for p in sorted(potongan, key=lambda p: p[1]):
         for k in kolom:
@@ -364,25 +470,28 @@ def _buang_baris_pinggiran(matriks):
 
 
 def _tabel_ocr(halaman):
-    """Membaca satu halaman gambar (hasil scan) lalu menyusunnya jadi tabel."""
-    potongan = _potongan_ocr(halaman)
+    """Membaca satu halaman gambar (hasil scan) lalu menyusunnya jadi tabel.
+
+    Return (daftar tabel, sudut kemiringan yang dikoreksi).
+    """
+    potongan, sudut = _potongan_ocr(halaman)
     if not potongan:
-        return []
+        return [], sudut
     baris_ocr = _kelompok_baris(potongan)
     # Kolom dihitung dari baris berisi beberapa potongan saja; judul halaman
     # yang memanjang bisa menutupi beberapa kolom sekaligus.
     isi_baris = [p for b in baris_ocr if len(b["isi"]) >= KOLOM_MIN for p in b["isi"]]
     kolom = _kolom_ocr(isi_baris or potongan)
     if len(kolom) < KOLOM_MIN:
-        return []
+        return [], sudut
     matriks = [
         b["sel"] for b in _gabung_baris_terlipat(_baris_matriks(baris_ocr, kolom))
     ]
     matriks = _buang_kolom_kosong(matriks)
     matriks = _buang_baris_pinggiran(matriks)
     if len(matriks) < BARIS_MIN or max(len(r) for r in matriks) < KOLOM_MIN:
-        return []
-    return [matriks]
+        return [], sudut
+    return [matriks], sudut
 
 
 def _tabel_halaman(halaman):
@@ -486,7 +595,12 @@ def _susun_berkas(pdf_path, ws, log, halaman_awal=1, halaman_akhir=None):
             tabel = _tabel_halaman(halaman)
             if not tabel and not berteks:
                 log(f"  Hal {nomor_halaman}: berupa gambar, dibaca dengan OCR...")
-                tabel = _tabel_ocr(halaman)
+                tabel, sudut = _tabel_ocr(halaman)
+                if sudut:
+                    log(
+                        f"  Hal {nomor_halaman}: halaman miring "
+                        f"{sudut:+.1f} derajat, diluruskan dulu."
+                    )
                 if tabel:
                     ada_teks = True
                     ocr_dipakai = True
