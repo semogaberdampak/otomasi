@@ -5,7 +5,15 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/) dan
 otomatis oleh `python rilis.py`.
 
 ## [1.5.0] - 2026-12-04
-- Baca PDF hasil scan dengan OCR di konversi PDF ke Excel
+- **Konversi PDF ke Excel** kini juga membaca **PDF hasil scan** (halaman
+  berupa gambar/foto). OCR dijalankan otomatis hanya pada halaman yang tidak
+  punya teks, lalu baris dan kolomnya disusun dari posisi teks: judul dan kaki
+  halaman dibuang, sel yang terlipat dua baris disambung, dan tabel yang
+  berlanjut ke halaman berikutnya tetap tidak mengulang judul kolom.
+- Pustaka OCR (`rapidocr-onnxruntime`) dipasang lewat pip, jadi tidak perlu
+  memasang program tambahan. Proses lebih lama daripada PDF berteks biasa.
+- Pesan gagal dibedakan: OCR belum terpasang, atau OCR sudah mencoba tetapi
+  tabel tidak dikenali (scan kurang tajam/miring).
 - Rinci catatan rilis 1.4.1 untuk pengguna
 
 ## [1.4.1] - 2026-12-04
