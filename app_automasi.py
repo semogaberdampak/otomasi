@@ -49,6 +49,12 @@ try:
 except Exception:  # file pendamping tidak ditemukan
     log_x_xlsx = None
 
+# Konversi tabel PDF ke Excel (tab Pengaturan).
+try:
+    import pdf_ke_excel
+except Exception:  # pymupdf/openpyxl belum terpasang
+    pdf_ke_excel = None
+
 # Import DateEntry dari library tkcalendar
 try:
     from tkcalendar import DateEntry
@@ -2209,6 +2215,50 @@ class AutoJasperApp:
             justify="left",
         ).pack(anchor="w", pady=(6, 0))
 
+        # --- Konversi tabel PDF ke Excel ---
+        konversi = ttk.LabelFrame(
+            self.tab_pengaturan, text=" Konversi PDF ke Excel ", padding=12
+        )
+        konversi.pack(fill="x", padx=15, pady=(0, 10))
+
+        ttk.Label(
+            konversi,
+            text=(
+                "Tabel di dalam PDF disalin ke Excel: satu sheet per berkas PDF, "
+                "judul kolom tebal dan dibekukan, lebar kolom mengikuti isi, "
+                "angka diformat ribuan/desimal, dan tabel yang terpotong ke "
+                "halaman berikutnya disambung tanpa mengulang judul."
+            ),
+            foreground="#777777",
+            wraplength=440,
+            justify="left",
+        ).pack(anchor="w")
+
+        self._pdf_excel_berkas = []
+        baris_tombol = ttk.Frame(konversi)
+        baris_tombol.pack(fill="x", pady=(8, 0))
+        self.btn_pdf_pilih = ttk.Button(
+            baris_tombol,
+            text="Pilih berkas PDF...",
+            command=self.pilih_pdf_excel,
+        )
+        self.btn_pdf_pilih.pack(side="left")
+        self.btn_pdf_konversi = ttk.Button(
+            baris_tombol,
+            text="Konversi ke Excel...",
+            state="disabled",
+            command=self.jalankan_konversi_pdf_excel,
+        )
+        self.btn_pdf_konversi.pack(side="left", padx=(8, 0))
+
+        self.lbl_pdf_excel = ttk.Label(
+            konversi,
+            text="Belum ada berkas PDF dipilih.",
+            wraplength=440,
+            justify="left",
+        )
+        self.lbl_pdf_excel.pack(anchor="w", pady=(8, 0))
+
     def ubah_always_on_top(self):
         """Menerapkan pilihan Always On Top dan menyimpannya."""
         self._always_on_top = bool(self.var_always_on_top.get())
@@ -2219,6 +2269,94 @@ class AutoJasperApp:
                 "Always On Top "
                 + ("diaktifkan." if self._always_on_top else "dimatikan.")
             )
+
+    # ------------------------------------------------------------------
+    # KONVERSI PDF KE EXCEL (tab Pengaturan)
+    # ------------------------------------------------------------------
+    def pilih_pdf_excel(self):
+        """Memilih satu/lebih berkas PDF yang tabelnya dijadikan Excel."""
+        if pdf_ke_excel is None:
+            messagebox.showerror(
+                "Modul tidak ditemukan",
+                "Berkas 'pdf_ke_excel.py' tidak bisa dimuat.\n\n"
+                "Letakkan berkas itu di folder aplikasi ini, lalu jalankan "
+                "launch.bat agar pustakanya ikut terpasang.",
+            )
+            return
+        berkas = filedialog.askopenfilenames(
+            title="Pilih berkas PDF",
+            filetypes=[("Berkas PDF", "*.pdf"), ("Semua berkas", "*.*")],
+        )
+        if not berkas:
+            return
+        self._pdf_excel_berkas = list(berkas)
+        nama = [os.path.basename(b) for b in self._pdf_excel_berkas]
+        tampil = ", ".join(nama[:2])
+        if len(nama) > 2:
+            tampil += f" dan {len(nama) - 2} berkas lain"
+        self.lbl_pdf_excel.config(
+            text=f"{len(nama)} berkas dipilih: {tampil}"
+        )
+        self.btn_pdf_konversi.config(state="normal")
+
+    def jalankan_konversi_pdf_excel(self):
+        """Meminta lokasi simpan, lalu mengonversi di latar belakang."""
+        if not self._pdf_excel_berkas:
+            return
+        awal = os.path.splitext(os.path.basename(self._pdf_excel_berkas[0]))[0]
+        tujuan = filedialog.asksaveasfilename(
+            title="Simpan hasil sebagai Excel",
+            defaultextension=".xlsx",
+            initialfile=f"{awal}-tabel.xlsx",
+            filetypes=[("Berkas Excel", "*.xlsx")],
+        )
+        if not tujuan:
+            return
+        self.btn_pdf_pilih.config(state="disabled")
+        self.btn_pdf_konversi.config(state="disabled")
+        self.lbl_pdf_excel.config(text="Mengonversi... lihat Log Aktivitas.")
+        threading.Thread(
+            target=self._proses_konversi_pdf_excel,
+            args=(list(self._pdf_excel_berkas), tujuan),
+            daemon=True,
+        ).start()
+
+    def _proses_konversi_pdf_excel(self, berkas, tujuan):
+        """Thread pekerja: konversi PDF -> Excel, lalu lapor ke UI."""
+        try:
+            info = pdf_ke_excel.konversi_berkas(berkas, tujuan, log=self.log)
+            pesan = (
+                f"Selesai: {info['tabel']} tabel dari {info['berkas']} berkas "
+                f"PDF ({info['halaman']} halaman)."
+            )
+            self.log(f"[XLSX] {pesan} {tujuan}")
+            self._ui_queue.put(
+                lambda: self._selesai_konversi_pdf_excel(pesan, tujuan)
+            )
+        except Exception as e:
+            self._log_gagal_konversi(e)
+
+    def _log_gagal_konversi(self, e):
+        """Mencatat kegagalan konversi dan mengembalikan tombol."""
+        pesan = f"Gagal: {e}"
+        self.log(f"[GAGAL] Konversi PDF ke Excel - {e}")
+        self._ui_queue.put(
+            lambda: self._selesai_konversi_pdf_excel(pesan, None)
+        )
+
+    def _selesai_konversi_pdf_excel(self, pesan, tujuan):
+        """Mengembalikan tombol dan menampilkan hasil konversi."""
+        self.btn_pdf_pilih.config(state="normal")
+        self.btn_pdf_konversi.config(
+            state="normal" if self._pdf_excel_berkas else "disabled"
+        )
+        self.lbl_pdf_excel.config(text=pesan)
+        if tujuan:
+            messagebox.showinfo(
+                "Konversi selesai", f"{pesan}\n\nBerkas: {tujuan}"
+            )
+        else:
+            messagebox.showerror("Konversi gagal", pesan)
 
     def _simpan_rentang_transaksi(self, event=None):
         """Menyimpan nomor transaksi awal & akhir agar dipakai lagi nanti."""

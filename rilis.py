@@ -42,6 +42,7 @@ ISI_ZIP = [
     "isi_stok_opname.py",
     "isi_input_kredit.py",
     "log_x_xlsx.py",
+    "pdf_ke_excel.py",
     "kelola_progres.py",
     "konversi_thermal.py",
     "mesin_pintar.py",

@@ -4,6 +4,15 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/) dan
 [Semantic Versioning](https://semver.org/lang/id/). Entri baru ditambahkan
 otomatis oleh `python rilis.py`.
 
+## [1.4.0] - 2026-12-04
+- Tab **Pengaturan** kini punya **Konversi PDF ke Excel**: pilih satu atau
+  beberapa berkas PDF, lalu simpan hasilnya sebagai `.xlsx`. Satu sheet per
+  berkas PDF, judul kolom tebal dan dibekukan, garis tipis, lebar kolom
+  mengikuti isi, angka diformat ribuan/desimal, dan tabel yang terpotong ke
+  halaman berikutnya disambung tanpa mengulang judul kolom.
+- Modul baru `pdf_ke_excel.py` (memakai PyMuPDF + openpyxl yang sudah ada, jadi
+  tidak ada pustaka baru yang perlu dipasang).
+
 ## [1.3.0] - 2026-12-04
 - Tab **Pengaturan** berisi pilihan **Always On Top** (jendela selalu di depan
   jendela lain). Pilihan langsung berlaku, disimpan ke `pengaturan.json`, dan
