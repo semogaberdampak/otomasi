@@ -5,7 +5,14 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/) dan
 otomatis oleh `python rilis.py`.
 
 ## [1.4.1] - 2026-12-04
-- Deteksi tabel PDF bertingkat agar laporan tanpa garis tetap terbaca
+- Perbaikan **Konversi PDF ke Excel** yang gagal dengan pesan "tidak ada
+  tabel yang terdeteksi" pada PDF yang tabelnya tidak bergaris (umum pada
+  cetakan aplikasi gudang/Jasper). Tabel kini dicari dengan tiga cara
+  berurutan: garis tegas, semua garis, lalu susunan teks.
+- Halaman berisi paragraf biasa tidak lagi dipecah menjadi tabel palsu
+  (tabel harus punya minimal 2 kolom dan 2 baris).
+- Pesan gagal dibedakan: PDF hasil scan (perlu OCR) atau PDF yang teksnya
+  terbaca tetapi susunan kolomnya belum bisa dikenali.
 
 ## [1.4.0] - 2026-12-04
 - Tab **Pengaturan** kini punya **Konversi PDF ke Excel**: pilih satu atau
