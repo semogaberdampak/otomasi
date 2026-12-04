@@ -1,3 +1,5 @@
 * text=auto
-*.bat text eol=crlf
+# .bat disimpan apa adanya (CRLF). Tanpa ini GitHub menyajikan versi LF, dan
+# skrip batch ber-LF bisa gagal saat dijalankan (label/goto dan blok kurung).
+*.bat -text
 *.png binary
