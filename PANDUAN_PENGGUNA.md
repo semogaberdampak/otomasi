@@ -1,6 +1,6 @@
 # Panduan Singkat untuk Pengguna
 
-Hanya ada **satu berkas** yang perlu Anda klik: `PASANG_atau_PERBARUI.bat`.
+Hanya ada **satu berkas** yang perlu Anda klik: `launch.bat`.
 Berkas ini dipakai untuk memasang pertama kali, memperbarui, sekaligus
 menjalankan aplikasi Automasi Nota.
 
@@ -23,10 +23,17 @@ opsi "Add Python to environment variables" ikut terpasang.
 
 ---
 
-## 2. Siapkan satu folder
+## 2. Unduh berkasnya dan siapkan satu folder
 
-1. Buat folder khusus, misalnya `D:\AutomasiNota`.
-2. Simpan `PASANG_atau_PERBARUI.bat` di folder itu.
+1. Unduh `launch.bat` dari tautan berikut:
+
+   **https://github.com/semogaberdampak/otomasi/raw/main/launch.bat**
+
+   Bila tautan tadi terbuka sebagai tulisan di browser, klik kanan tautannya
+   lalu pilih **Save link as...** dan simpan dengan nama `launch.bat`.
+   (Bila berkasnya dikirim lewat WhatsApp atau USB, tidak perlu mengunduh lagi.)
+2. Buat folder khusus, misalnya `D:\AutomasiNota`, lalu simpan `launch.bat`
+   di dalam folder itu.
 3. Selalu pakai folder yang sama. Jangan pindah-pindah folder, karena
    pengaturan dan catatan progres tersimpan di folder tersebut.
 

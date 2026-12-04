@@ -11,7 +11,7 @@ Yang dilakukan:
   2. Tulis entri CHANGELOG.md dari pesan commit sejak rilis sebelumnya
   3. Commit "Rilis vX.Y.Z" + git tag vX.Y.Z, lalu push
   4. Bungkus kode program menjadi AutoNota.zip dan, bila GitHub CLI `gh` ada,
-     unggah ke Releases. Pengguna mengunduhnya lewat PASANG_atau_PERBARUI.bat.
+     unggah ke Releases. Pengguna mengunduhnya lewat launch.bat.
 
 Nama aset sengaja tetap "AutoNota.zip" (tanpa nomor versi) supaya alamat
     https://github.com/<repo>/releases/latest/download/AutoNota.zip
@@ -48,7 +48,7 @@ ISI_ZIP = [
     "versi.py",
     "AutomasiNota.spec",
     "requirements.txt",
-    "PASANG_atau_PERBARUI.bat",
+    "launch.bat",
     "kalibrasi.json",
     "tombol_preview.png",
     "tombol_next.png",
@@ -148,7 +148,7 @@ def main():
             "--title", f"v{baru}", "--notes", "\n".join(f"- {c}" for c in catatan),
         )
         print(f"Rilis v{baru} dipublikasikan di GitHub Releases.")
-        print("Pengguna cukup klik PASANG_atau_PERBARUI.bat untuk memperbarui.")
+        print("Pengguna cukup klik launch.bat untuk memperbarui.")
     else:
         print(
             "GitHub CLI (gh) tidak ditemukan. Unggah "

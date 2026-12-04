@@ -5,7 +5,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/) dan
 otomatis oleh `python rilis.py`.
 
 ## [1.2.0] - 2026-12-04
-- Distribusi tanpa .exe: satu berkas `PASANG_atau_PERBARUI.bat` mengunduh
+- Distribusi tanpa .exe: satu berkas `launch.bat` mengunduh
   `AutoNota.zip` dari GitHub Releases, menimpa berkas program saja (data lokal
   seperti pengaturan, log, dan `debug/` tetap aman), memasang
   `requirements.txt` sekali per versi, lalu menjalankan aplikasi.

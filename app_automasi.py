@@ -542,7 +542,7 @@ class AutoJasperApp:
         if ada_update:
             self.log(
                 f"Tersedia versi baru {tag}. Tutup aplikasi lalu jalankan "
-                "PASANG_atau_PERBARUI.bat untuk memperbarui."
+                "launch.bat untuk memperbarui."
             )
 
     def create_widgets(self):
