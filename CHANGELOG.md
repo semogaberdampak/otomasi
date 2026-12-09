@@ -4,6 +4,13 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/) dan
 [Semantic Versioning](https://semver.org/lang/id/). Entri baru ditambahkan
 otomatis oleh `python rilis.py`.
 
+## [1.8.1] - 2026-12-09
+- Perbaiki pengecekan **Kode Lama** di tab Input Konsi: aplikasi Java
+  menampilkan ID lengkap (mis. `1012011045`) sedangkan Excel berisi kode lama
+  6 digit (`011045`). Kode lama kini dicocokkan sebagai **akhiran** ID sistem,
+  sehingga baris yang benar tidak lagi berhenti dengan pesan "ID di baris
+  terpilih ... != Excel ...". Produk ID biasa tetap harus sama persis.
+
 ## [1.8.0] - 2026-12-09
 - Tombol **LANJUTKAN** pada tab Input Konsi dan Input Kredit kini
   **melanjutkan (resume) dari proses terakhir** yang dihentikan/gagal: baris

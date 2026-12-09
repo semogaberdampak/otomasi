@@ -213,6 +213,21 @@ def adalah_kode_lama(pid):
     return bool(re.fullmatch(r"\d{6}", str(pid or "").strip()))
 
 
+def id_cocok(id_sistem, produk_id):
+    """Cocokkan ID yang tampil di aplikasi Java dengan Produk ID di Excel.
+
+    Kode lama (6 digit) tidak muncul apa adanya di Java: yang tampil adalah ID
+    lengkap yang BERAKHIRAN kode lama itu (011045 -> 1012011045). Untuk Produk
+    ID biasa, ID harus sama persis (abaikan spasi/huruf besar).
+    """
+    a, b = norm(id_sistem), norm(produk_id)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    return adalah_kode_lama(produk_id) and a.endswith(b)
+
+
 def kode_tersedia(baris):
     """Pilihan kode di dropdown tab Input Konsi.
 
@@ -494,7 +509,7 @@ def cek_baris_clipboard(kolom, rec):
     if len(kolom) < 2:
         return False, f"isi clipboard tidak lengkap: {kolom}"
     sid, snama = kolom[0], kolom[1]
-    if norm(sid) != norm(rec["id"]):
+    if not id_cocok(sid, rec["id"]):
         return False, f"ID di baris terpilih '{sid}' != Excel '{rec['id']}' (nama sistem: '{snama}')"
     r_nm = best_ratio(rec["nama"][:PANJANG_NAMA_BANDING], snama)
     if r_nm < THRESHOLD_NAMA_CLIPBOARD:
