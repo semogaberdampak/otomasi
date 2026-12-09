@@ -3,7 +3,7 @@
 Jangan diedit manual -- jalankan `python rilis.py patch|minor|major`.
 """
 
-__versi__ = "1.7.1"
+__versi__ = "1.8.0"
 
 # Repo GitHub tempat rilis (exe) dipublikasikan.
 REPO_GITHUB = "semogaberdampak/otomasi"

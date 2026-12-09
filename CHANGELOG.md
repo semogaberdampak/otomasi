@@ -4,6 +4,22 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/) dan
 [Semantic Versioning](https://semver.org/lang/id/). Entri baru ditambahkan
 otomatis oleh `python rilis.py`.
 
+## [1.8.0] - 2026-12-09
+- Tombol **LANJUTKAN** pada tab Input Konsi dan Input Kredit kini
+  **melanjutkan (resume) dari proses terakhir** yang dihentikan/gagal: baris
+  yang sudah berstatus OK di log dilewati, dan status menampilkan jumlah baris
+  yang sudah OK serta yang belum diproses. LANJUTKAN aktif otomatis bila masih
+  ada sisa baris, termasuk setelah aplikasi ditutup di tengah proses.
+- Tombol **MULAI INPUT** pada kedua tab diseragamkan (label, warna, dan
+  perilaku saat berjalan).
+- Tab **Input Konsi** hanya menampilkan kode **00** (digit ke-5 dan ke-6
+  Produk ID), dengan pilihan tambahan **Kode Lama** bila di file xlsx terdapat
+  Produk ID berupa 6 digit angka. Log kode lama disimpan sebagai
+  `log-hasil-LAMA.csv`.
+- Kembalikan format hasil Konversi PDF ke Excel ke 6 kolom
+  (NO, PRODUK ID, NAMA PROD, HARGA, FISIK, TOTAL) sesuai
+  "FORMAT otomasi.xlsx".
+
 ## [1.7.1] - 2026-12-04
 - Luruskan halaman scan yang miring sebelum disusun jadi tabel
 

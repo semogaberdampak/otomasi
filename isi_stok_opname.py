@@ -55,6 +55,10 @@ AREA_POPUP_BARIS = (0.00, 0.17, 1.00, 0.32)   # header + baris hasil pertama
 AREA_TABEL_DIALOG = (0.00, 0.28, 0.95, 0.88)  # tabel Kode/Nama/Jumlah/Fisik/Selisih/Total
 # ===============================================================================
 
+# Opsi khusus tab GUI Input Konsi: baris yang Produk ID-nya 6 digit angka
+# (kode produk lama) diproses lewat pilihan "Kode Lama".
+KODE_LAMA = "Kode Lama"
+
 DEBUG_DIR = "debug"
 LOG_LAMA = "log-hasil.csv"            # log gabungan dari versi sebelumnya
 LOG_ARSIP = "log-hasil-lama.csv"      # sisa log gabungan setelah dipecah
@@ -198,6 +202,32 @@ def hitung_fisik(nilai):
     return _angka_sel(teks)
 
 
+def kode_dari_id(pid):
+    """Kode kategori = karakter ke-5 dan ke-6 Produk ID (1117JR0009 -> JR)."""
+    pid = str(pid or "").strip()
+    return pid[4:6].upper() if len(pid) >= 6 else ""
+
+
+def adalah_kode_lama(pid):
+    """True bila Produk ID berupa 6 digit angka (kode produk lama)."""
+    return bool(re.fullmatch(r"\d{6}", str(pid or "").strip()))
+
+
+def kode_tersedia(baris):
+    """Pilihan kode di dropdown tab Input Konsi.
+
+    Hanya kode "00" (digit ke-5 dan ke-6 Produk ID) yang ditampilkan. Bila di
+    file xlsx terdapat Produk ID 6 digit angka (kode lama), tambahkan pilihan
+    "Kode Lama" di bawahnya.
+    """
+    kode = []
+    if any(kode_dari_id(r["id"]) == "00" for r in baris):
+        kode.append("00")
+    if any(adalah_kode_lama(r["id"]) for r in baris):
+        kode.append(KODE_LAMA)
+    return kode
+
+
 def _cocok_nama(head, kunci):
     """Indeks kolom untuk `kunci` (dicari lewat ALIAS_KOLOM), atau None."""
     for nama in ALIAS_KOLOM.get(kunci, (kunci,)):
@@ -255,8 +285,12 @@ def baca_excel(path, kode, sumber="total"):
         if not pid or not str(pid).strip():
             continue
         pid = str(pid).strip()
-        if kode and pid[4:6].upper() != kode.upper():
-            continue
+        if kode:
+            if str(kode).strip().lower() == KODE_LAMA.lower():
+                if not adalah_kode_lama(pid):
+                    continue
+            elif kode_dari_id(pid) != str(kode).strip().upper():
+                continue
         nilai = hitung_fisik(angka) if kolom == "fisik" else _angka_sel(angka)
         if nilai in (None, ""):
             continue            # kolom angka kosong -> dilewati (tidak diinput)
@@ -266,7 +300,10 @@ def baca_excel(path, kode, sumber="total"):
 
 def log_untuk(kode):
     """Satu kode = satu file log, supaya jumlah per kode tidak tercampur."""
-    return _path(f"log-hasil-{str(kode).strip().upper()}.csv")
+    label = str(kode).strip().upper()
+    if label == KODE_LAMA.upper():
+        label = "LAMA"         # "Kode Lama" -> log-hasil-LAMA.csv
+    return _path(f"log-hasil-{label}.csv")
 
 
 def pisahkan_log_lama():
