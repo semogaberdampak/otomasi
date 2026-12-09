@@ -59,6 +59,10 @@ AREA_TABEL_DIALOG = (0.00, 0.28, 0.95, 0.88)  # tabel Kode/Nama/Jumlah/Fisik/Sel
 # (kode produk lama) diproses lewat pilihan "Kode Lama".
 KODE_LAMA = "Kode Lama"
 
+# Status log untuk baris yang sengaja dilewati (tombol LEWATI); baris itu akan
+# diinput manual oleh pengguna dan tidak dicoba lagi saat LANJUTKAN.
+STATUS_LEWAT = "LEWAT"
+
 DEBUG_DIR = "debug"
 LOG_LAMA = "log-hasil.csv"            # log gabungan dari versi sebelumnya
 LOG_ARSIP = "log-hasil-lama.csv"      # sisa log gabungan setelah dipecah
@@ -370,6 +374,25 @@ def sudah_ok(log_file):
     return done
 
 
+def status_per_id(log_file):
+    """Status TERAKHIR tiap ID di log (dict id -> status)."""
+    hasil = {}
+    if os.path.exists(log_file):
+        with open(log_file, encoding="utf-8-sig", newline="") as f:
+            for r in csv.DictReader(f):
+                if r.get("id"):
+                    hasil[r["id"]] = r.get("status")
+    return hasil
+
+
+def sudah_selesai(log_file):
+    """ID yang sudah OK atau sengaja dilewati (status LEWAT)."""
+    return {
+        i for i, s in status_per_id(log_file).items()
+        if s in ("OK", STATUS_LEWAT)
+    }
+
+
 def tulis_log(row, log_file):
     baru = not os.path.exists(log_file)
     with open(log_file, "a", encoding="utf-8-sig", newline="") as f:
@@ -655,7 +678,7 @@ def main():
     pisahkan_log_lama()
     log_file = log_untuk(args.kode)
     semua = baca_excel(args.xlsx, args.kode, args.sumber)
-    selesai = sudah_ok(log_file)
+    selesai = sudah_selesai(log_file)
     todo = [r for r in semua if r["id"] not in selesai]
     if args.limit:
         todo = todo[:args.limit]

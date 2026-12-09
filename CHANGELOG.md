@@ -4,6 +4,14 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/) dan
 [Semantic Versioning](https://semver.org/lang/id/). Entri baru ditambahkan
 otomatis oleh `python rilis.py`.
 
+## [1.9.0] - 2026-12-09
+- Tambah tombol **LEWATI** di tab Input Konsi dan Input Kredit. Tombol ini
+  aktif saat proses berhenti karena satu baris gagal (`PERLU DICEK`);
+  menekannya mencatat status **LEWAT** di log, sehingga baris itu tidak
+  dicoba lagi oleh LANJUTKAN dan dapat diinput manual di aplikasi Java.
+- Status dan jumlah baris yang dilewati ikut ditampilkan; opsi "Proses ulang
+  semua baris" tetap memproses ulang baris yang dilewati.
+
 ## [1.8.1] - 2026-12-09
 - Perbaiki pengecekan **Kode Lama** di tab Input Konsi: aplikasi Java
   menampilkan ID lengkap (mis. `1012011045`) sedangkan Excel berisi kode lama

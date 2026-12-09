@@ -777,6 +777,7 @@ class AutoJasperApp:
 
         self._konsi_aktif = False
         self._konsi_terputus = False
+        self._konsi_gagal = None
 
         if isi_stok_opname is None:
             ttk.Label(
@@ -821,7 +822,7 @@ class AutoJasperApp:
         self.cmb_konsi_kode = ttk.Combobox(opsi, state="disabled", width=12)
         self.cmb_konsi_kode.pack(side="left", padx=6)
         self.cmb_konsi_kode.bind(
-            "<<ComboboxSelected>>", lambda _e: self._perbarui_tombol_konsi()
+            "<<ComboboxSelected>>", lambda _e: self._ganti_kode_konsi()
         )
 
         ttk.Label(opsi, text="Uji coba baris:").pack(side="left", padx=(10, 0))
@@ -893,6 +894,16 @@ class AutoJasperApp:
             command=self.lanjutkan_input_konsi,
         )
         self.btn_konsi_lanjut.pack(side="left", padx=(6, 0))
+
+        # Lewati: hanya untuk baris yang gagal/berhenti. Baris itu dicatat
+        # LEWAT di log (tidak dicoba lagi) dan diinput manual di Java.
+        self.btn_konsi_lewati = ttk.Button(
+            aksi,
+            text="LEWATI",
+            state="disabled",
+            command=self.lewati_input_konsi,
+        )
+        self.btn_konsi_lewati.pack(side="left", padx=(6, 0))
 
         self.btn_konsi_ekspor = ttk.Button(
             aksi,
@@ -985,11 +996,17 @@ class AutoJasperApp:
         self.cmb_konsi_kode.set(kode[0])
         self.ent_konsi_limit.config(state="normal")
         self.btn_konsi.config(state="normal")
+        self._konsi_gagal = None
         self._perbarui_tombol_konsi()
         self._tulis_konsi(
             f"File dipilih: {path}\n"
             f"{len(baris)} baris ber-{sumber.title()}; kode: {', '.join(kode)}\n"
         )
+
+    def _ganti_kode_konsi(self):
+        """Kode diganti: baris gagal dari kode sebelumnya tidak boleh dilewati."""
+        self._konsi_gagal = None
+        self._perbarui_tombol_konsi()
 
     def _log_konsi(self, kode):
         """Lokasi log konsi untuk kode terpilih (di samping file xlsx)."""
@@ -1002,10 +1019,11 @@ class AutoJasperApp:
         )
 
     def _progres_konsi(self):
-        """(jumlah sudah OK, jumlah tersisa) untuk pilihan tab Input Konsi.
+        """(OK, dilewati, sisa) untuk pilihan tab Input Konsi.
 
-        None bila file/kode belum siap atau xlsx tidak bisa dibaca. Dipakai
-        tombol LANJUTKAN untuk melanjutkan dari proses terakhir yang berhenti.
+        None bila file/kode belum siap atau xlsx tidak bisa dibaca. Baris
+        berstatus LEWAT (sengaja dilewati, akan diinput manual) tidak dihitung
+        tersisa, sehingga LANJUTKAN melewatinya.
         """
         path = self.var_konsi_xlsx.get().strip()
         kode = self.cmb_konsi_kode.get().strip()
@@ -1016,10 +1034,13 @@ class AutoJasperApp:
         except Exception:
             return None
         if bool(self.var_konsi_ulang.get()):
-            return 0, len(semua)
-        selesai = isi_stok_opname.sudah_ok(self._log_konsi(kode))
-        sudah = sum(1 for r in semua if r["id"] in selesai)
-        return sudah, len(semua) - sudah
+            return 0, 0, len(semua)
+        status = isi_stok_opname.status_per_id(self._log_konsi(kode))
+        sudah = sum(1 for r in semua if status.get(r["id"]) == "OK")
+        lewat = sum(
+            1 for r in semua if status.get(r["id"]) == isi_stok_opname.STATUS_LEWAT
+        )
+        return sudah, lewat, len(semua) - sudah - lewat
 
     def _perbarui_tombol_konsi(self):
         """Aktifkan LANJUTKAN bila masih ada baris yang belum OK di log."""
@@ -1028,14 +1049,21 @@ class AutoJasperApp:
         progres = self._progres_konsi()
         if progres is None:
             self.btn_konsi_lanjut.config(state="disabled")
+            self.btn_konsi_lewati.config(state="disabled")
             self.lbl_konsi_status.config(text="Siap.")
             return
-        sudah, sisa = progres
-        bisa = bool(sisa) and (sudah > 0 or self._konsi_terputus)
+        sudah, lewat, sisa = progres
+        bisa = bool(sisa) and (sudah > 0 or lewat > 0 or self._konsi_terputus)
         self.btn_konsi_lanjut.config(state="normal" if bisa else "disabled")
+        self.btn_konsi_lewati.config(
+            state="normal" if getattr(self, "_konsi_gagal", None) else "disabled"
+        )
         if bisa:
+            ringkas = f"{sudah} baris sudah OK"
+            if lewat:
+                ringkas += f", {lewat} dilewati"
             self.lbl_konsi_status.config(
-                text=f"Siap melanjutkan: {sudah} baris sudah OK, {sisa} tersisa."
+                text=f"Siap melanjutkan: {ringkas}, {sisa} tersisa."
             )
         elif not sisa:
             self.lbl_konsi_status.config(
@@ -1076,6 +1104,7 @@ class AutoJasperApp:
 
         self._konsi_aktif = True
         self._konsi_terputus = False
+        self._konsi_gagal = None
         self._atur_tombol_konsi(True)
         ulang = bool(self.var_konsi_ulang.get())
         sumber = self._sumber_konsi()
@@ -1100,12 +1129,14 @@ class AutoJasperApp:
         isi_stok_opname.FOLDER_KERJA = folder
         isi_stok_opname.DIMINTA_BERHENTI = False
         selesai_semua = False
+        sedang = None
+        log_file = None
         try:
             with contextlib.redirect_stdout(penulis):
                 isi_stok_opname.pisahkan_log_lama()
                 log_file = isi_stok_opname.log_untuk(kode)
                 semua = isi_stok_opname.baca_excel(path, kode, sumber)
-                selesai = isi_stok_opname.sudah_ok(log_file)
+                selesai = isi_stok_opname.sudah_selesai(log_file)
                 sudah = len(selesai & {r["id"] for r in semua})
                 todo = (
                     list(semua)
@@ -1151,7 +1182,9 @@ class AutoJasperApp:
                 )
                 for i, rec in enumerate(todo, 1):
                     print(f"[{i}/{len(todo)}] {rec['id']}  {rec['nama']}  -> {rec['total']}")
+                    sedang = rec
                     isi_stok_opname.proses(rec, i, args, log_file)
+                    sedang = None
                 selesai_semua = True
                 print("\nSelesai. Periksa tabel, lalu tekan SIMPAN secara manual.")
         except SystemExit as e:
@@ -1166,9 +1199,19 @@ class AutoJasperApp:
             else:
                 penulis.write(f"\n[GAGAL] {type(e).__name__}: {e}\n")
         finally:
+            gagal = None
+            if sedang is not None and log_file:
+                try:
+                    if (isi_stok_opname.status_per_id(log_file).get(sedang["id"])
+                            == "PERLU DICEK"):
+                        gagal = sedang
+                except Exception:
+                    pass
             isi_stok_opname.FOLDER_KERJA = folder_lama
             penulis.flush()
-            self._ui_queue.put(lambda ok=selesai_semua: self._selesai_input_konsi(ok))
+            self._ui_queue.put(
+                lambda ok=selesai_semua, g=gagal: self._selesai_input_konsi(ok, g)
+            )
 
     def _atur_tombol_konsi(self, aktif):
         """Mengatur tombol tab Input Konsi saat berjalan/selesai."""
@@ -1184,6 +1227,7 @@ class AutoJasperApp:
         self.btn_konsi_stop.config(state="normal" if aktif else "disabled")
         if aktif:
             self.btn_konsi_lanjut.config(state="disabled")
+            self.btn_konsi_lewati.config(state="disabled")
         else:
             self._perbarui_tombol_konsi()
 
@@ -1201,6 +1245,40 @@ class AutoJasperApp:
             "berikutnya; baris yang sudah OK tetap tercatat di log.\n"
         )
 
+    def lewati_input_konsi(self):
+        """Tandai baris yang gagal sebagai LEWAT agar tidak dicoba lagi.
+
+        Baris itu akan diinput manual oleh pengguna di aplikasi Java; setelah
+        itu LANJUTKAN melanjutkan ke baris berikutnya.
+        """
+        if self._konsi_aktif or isi_stok_opname is None:
+            return
+        rec = getattr(self, "_konsi_gagal", None)
+        if not rec:
+            return
+        kode = self.cmb_konsi_kode.get().strip().upper()
+        log_file = self._log_konsi(kode)
+        if not log_file:
+            return
+        isi_stok_opname.tulis_log(
+            [
+                datetime.now().isoformat(timespec="seconds"),
+                rec["id"],
+                rec["nama"],
+                rec["total"],
+                isi_stok_opname.STATUS_LEWAT,
+                "dilewati; akan diinput manual",
+            ],
+            log_file,
+        )
+        self._tulis_konsi(
+            f"\n[LEWATI] {rec['id']} - {rec['nama']} ditandai dilewati "
+            "(input manual). LANJUTKAN untuk baris berikutnya.\n"
+        )
+        self._konsi_gagal = None
+        self._konsi_terputus = True
+        self._perbarui_tombol_konsi()
+
     def lanjutkan_input_konsi(self):
         """Resume input konsi dari proses terakhir yang berhenti/dihentikan.
 
@@ -1217,18 +1295,22 @@ class AutoJasperApp:
                 "Sematkan file xlsx dan pilih kode terlebih dahulu.",
             )
             return
-        sudah, sisa = progres
+        sudah, lewat, sisa = progres
         if not sisa:
             messagebox.showinfo(
                 "Lanjutkan",
-                "Semua baris untuk kode ini sudah OK di log.\n\n"
+                "Semua baris untuk kode ini sudah OK/dilewati di log.\n\n"
                 "Centang 'Proses ulang semua baris' bila ingin menginput ulang.",
             )
             return
         self._konsi_terputus = False
+        self._konsi_gagal = None
+        ringkas = f"{sudah} baris sudah OK"
+        if lewat:
+            ringkas += f", {lewat} dilewati (input manual)"
         self._tulis_konsi(
-            f"\n[LANJUT] Melanjutkan {sisa} baris yang belum OK "
-            f"({sudah} baris sudah OK dilewati).\n"
+            f"\n[LANJUT] Melanjutkan {sisa} baris yang belum selesai "
+            f"({ringkas}).\n"
         )
         self.mulai_input_konsi()
 
@@ -1281,17 +1363,26 @@ class AutoJasperApp:
         label.config(text="Log diekspor ke XLSX.")
         messagebox.showinfo("Ekspor Log", f"File dibuat:\n{tujuan}")
 
-    def _selesai_input_konsi(self, selesai_semua=True):
+    def _selesai_input_konsi(self, selesai_semua=True, gagal=None):
         self._konsi_aktif = False
         self._konsi_terputus = not selesai_semua
+        self._konsi_gagal = gagal
         self._atur_tombol_konsi(False)
         if selesai_semua:
             self.lbl_konsi_status.config(
                 text="Selesai. Periksa tabel lalu SIMPAN manual."
             )
             return
+        if gagal is not None:
+            self.lbl_konsi_status.config(
+                text=(
+                    f"Terhenti di {gagal['id']}. LEWATI untuk input manual, "
+                    "atau LANJUTKAN untuk mencoba lagi."
+                )
+            )
+            return
         progres = self._progres_konsi()
-        sisa = progres[1] if progres else 0
+        sisa = progres[2] if progres else 0
         self.lbl_konsi_status.config(
             text=(
                 f"Terhenti: {sisa} baris belum diproses. LANJUTKAN untuk "
@@ -1313,6 +1404,7 @@ class AutoJasperApp:
 
         self._kredit_aktif = False
         self._kredit_terputus = False
+        self._kredit_gagal = None
 
         if isi_input_kredit is None:
             ttk.Label(
@@ -1357,7 +1449,7 @@ class AutoJasperApp:
         self.cmb_kredit_kode = ttk.Combobox(opsi, state="disabled", width=12)
         self.cmb_kredit_kode.pack(side="left", padx=6)
         self.cmb_kredit_kode.bind(
-            "<<ComboboxSelected>>", lambda _e: self._perbarui_tombol_kredit()
+            "<<ComboboxSelected>>", lambda _e: self._ganti_kode_kredit()
         )
 
         ttk.Label(opsi, text="Uji coba baris:").pack(side="left", padx=(10, 0))
@@ -1426,6 +1518,16 @@ class AutoJasperApp:
             command=self.lanjutkan_input_kredit,
         )
         self.btn_kredit_lanjut.pack(side="left", padx=(6, 0))
+
+        # Lewati: hanya untuk baris yang gagal/berhenti. Baris itu dicatat
+        # LEWAT di log (tidak dicoba lagi) dan diinput manual di Java.
+        self.btn_kredit_lewati = ttk.Button(
+            aksi,
+            text="LEWATI",
+            state="disabled",
+            command=self.lewati_input_kredit,
+        )
+        self.btn_kredit_lewati.pack(side="left", padx=(6, 0))
 
         self.btn_kredit_ekspor = ttk.Button(
             aksi,
@@ -1523,11 +1625,17 @@ class AutoJasperApp:
         self.cmb_kredit_kode.set(kode[0])
         self.ent_kredit_limit.config(state="normal")
         self.btn_kredit.config(state="normal")
+        self._kredit_gagal = None
         self._perbarui_tombol_kredit()
         self._tulis_kredit(
             f"File dipilih: {path}\n"
             f"{len(baris)} baris ber-{sumber.title()}; kode: {', '.join(kode)}\n"
         )
+
+    def _ganti_kode_kredit(self):
+        """Kode diganti: baris gagal dari kode sebelumnya tidak boleh dilewati."""
+        self._kredit_gagal = None
+        self._perbarui_tombol_kredit()
 
     def _log_kredit(self, kode):
         """Lokasi log kredit untuk kode terpilih (di samping file xlsx)."""
@@ -1540,7 +1648,11 @@ class AutoJasperApp:
         )
 
     def _progres_kredit(self):
-        """(jumlah sudah OK, jumlah tersisa) untuk pilihan tab Input Kredit."""
+        """(OK, dilewati, sisa) untuk pilihan tab Input Kredit.
+
+        Baris berstatus LEWAT (sengaja dilewati, akan diinput manual) tidak
+        dihitung tersisa, sehingga LANJUTKAN melewatinya.
+        """
         path = self.var_kredit_xlsx.get().strip()
         kode = self.cmb_kredit_kode.get().strip()
         if not path or not os.path.isfile(path) or not kode:
@@ -1550,10 +1662,13 @@ class AutoJasperApp:
         except Exception:
             return None
         if bool(self.var_kredit_ulang.get()):
-            return 0, len(semua)
-        selesai = isi_input_kredit.sudah_ok(self._log_kredit(kode))
-        sudah = sum(1 for r in semua if r["id"] in selesai)
-        return sudah, len(semua) - sudah
+            return 0, 0, len(semua)
+        status = isi_input_kredit.status_per_id(self._log_kredit(kode))
+        sudah = sum(1 for r in semua if status.get(r["id"]) == "OK")
+        lewat = sum(
+            1 for r in semua if status.get(r["id"]) == isi_input_kredit.STATUS_LEWAT
+        )
+        return sudah, lewat, len(semua) - sudah - lewat
 
     def _perbarui_tombol_kredit(self):
         """Aktifkan LANJUTKAN bila masih ada baris yang belum OK di log."""
@@ -1562,14 +1677,21 @@ class AutoJasperApp:
         progres = self._progres_kredit()
         if progres is None:
             self.btn_kredit_lanjut.config(state="disabled")
+            self.btn_kredit_lewati.config(state="disabled")
             self.lbl_kredit_status.config(text="Siap.")
             return
-        sudah, sisa = progres
-        bisa = bool(sisa) and (sudah > 0 or self._kredit_terputus)
+        sudah, lewat, sisa = progres
+        bisa = bool(sisa) and (sudah > 0 or lewat > 0 or self._kredit_terputus)
         self.btn_kredit_lanjut.config(state="normal" if bisa else "disabled")
+        self.btn_kredit_lewati.config(
+            state="normal" if getattr(self, "_kredit_gagal", None) else "disabled"
+        )
         if bisa:
+            ringkas = f"{sudah} baris sudah OK"
+            if lewat:
+                ringkas += f", {lewat} dilewati"
             self.lbl_kredit_status.config(
-                text=f"Siap melanjutkan: {sudah} baris sudah OK, {sisa} tersisa."
+                text=f"Siap melanjutkan: {ringkas}, {sisa} tersisa."
             )
         elif not sisa:
             self.lbl_kredit_status.config(
@@ -1610,6 +1732,7 @@ class AutoJasperApp:
 
         self._kredit_aktif = True
         self._kredit_terputus = False
+        self._kredit_gagal = None
         self._atur_tombol_kredit(True)
         ulang = bool(self.var_kredit_ulang.get())
         sumber = self._sumber_kredit()
@@ -1634,11 +1757,13 @@ class AutoJasperApp:
         isi_input_kredit.FOLDER_KERJA = folder
         isi_input_kredit.DIMINTA_BERHENTI = False
         selesai_semua = False
+        sedang = None
+        log_file = None
         try:
             with contextlib.redirect_stdout(penulis):
                 log_file = isi_input_kredit.log_untuk(kode)
                 semua = isi_input_kredit.baca_excel(path, kode, sumber)
-                selesai = isi_input_kredit.sudah_ok(log_file)
+                selesai = isi_input_kredit.sudah_selesai(log_file)
                 sudah = len(selesai & {r["id"] for r in semua})
                 todo = (
                     list(semua)
@@ -1685,7 +1810,9 @@ class AutoJasperApp:
                 )
                 for i, rec in enumerate(todo, 1):
                     print(f"[{i}/{len(todo)}] {rec['id']}  {rec['nama']}  -> {rec['total']}")
+                    sedang = rec
                     isi_input_kredit.proses(rec, i, args, log_file)
+                    sedang = None
                 selesai_semua = True
                 print("\nSelesai. Periksa tabel, lalu tekan SIMPAN secara manual.")
         except SystemExit as e:
@@ -1700,9 +1827,19 @@ class AutoJasperApp:
             else:
                 penulis.write(f"\n[GAGAL] {type(e).__name__}: {e}\n")
         finally:
+            gagal = None
+            if sedang is not None and log_file:
+                try:
+                    if (isi_input_kredit.status_per_id(log_file).get(sedang["id"])
+                            == "PERLU DICEK"):
+                        gagal = sedang
+                except Exception:
+                    pass
             isi_input_kredit.FOLDER_KERJA = folder_lama
             penulis.flush()
-            self._ui_queue.put(lambda ok=selesai_semua: self._selesai_input_kredit(ok))
+            self._ui_queue.put(
+                lambda ok=selesai_semua, g=gagal: self._selesai_input_kredit(ok, g)
+            )
 
     def _atur_tombol_kredit(self, aktif):
         """Mengatur tombol tab Input Kredit saat berjalan/selesai."""
@@ -1718,6 +1855,7 @@ class AutoJasperApp:
         self.btn_kredit_stop.config(state="normal" if aktif else "disabled")
         if aktif:
             self.btn_kredit_lanjut.config(state="disabled")
+            self.btn_kredit_lewati.config(state="disabled")
         else:
             self._perbarui_tombol_kredit()
 
@@ -1735,6 +1873,36 @@ class AutoJasperApp:
             "berikutnya; baris yang sudah OK tetap tercatat di log.\n"
         )
 
+    def lewati_input_kredit(self):
+        """Tandai baris kredit yang gagal sebagai LEWAT agar tidak dicoba lagi."""
+        if self._kredit_aktif or isi_input_kredit is None:
+            return
+        rec = getattr(self, "_kredit_gagal", None)
+        if not rec:
+            return
+        kode = self.cmb_kredit_kode.get().strip().upper()
+        log_file = self._log_kredit(kode)
+        if not log_file:
+            return
+        isi_input_kredit.tulis_log(
+            [
+                datetime.now().isoformat(timespec="seconds"),
+                rec["id"],
+                rec["nama"],
+                rec["total"],
+                isi_input_kredit.STATUS_LEWAT,
+                "dilewati; akan diinput manual",
+            ],
+            log_file,
+        )
+        self._tulis_kredit(
+            f"\n[LEWATI] {rec['id']} - {rec['nama']} ditandai dilewati "
+            "(input manual). LANJUTKAN untuk baris berikutnya.\n"
+        )
+        self._kredit_gagal = None
+        self._kredit_terputus = True
+        self._perbarui_tombol_kredit()
+
     def lanjutkan_input_kredit(self):
         """Resume input kredit dari proses terakhir yang berhenti/dihentikan.
 
@@ -1750,18 +1918,22 @@ class AutoJasperApp:
                 "Sematkan file xlsx dan pilih kode terlebih dahulu.",
             )
             return
-        sudah, sisa = progres
+        sudah, lewat, sisa = progres
         if not sisa:
             messagebox.showinfo(
                 "Lanjutkan",
-                "Semua baris untuk kode ini sudah OK di log.\n\n"
+                "Semua baris untuk kode ini sudah OK/dilewati di log.\n\n"
                 "Centang 'Proses ulang semua baris' bila ingin menginput ulang.",
             )
             return
         self._kredit_terputus = False
+        self._kredit_gagal = None
+        ringkas = f"{sudah} baris sudah OK"
+        if lewat:
+            ringkas += f", {lewat} dilewati (input manual)"
         self._tulis_kredit(
-            f"\n[LANJUT] Melanjutkan {sisa} baris yang belum OK "
-            f"({sudah} baris sudah OK dilewati).\n"
+            f"\n[LANJUT] Melanjutkan {sisa} baris yang belum selesai "
+            f"({ringkas}).\n"
         )
         self.mulai_input_kredit()
 
@@ -1775,17 +1947,26 @@ class AutoJasperApp:
             label=self.lbl_kredit_status,
         )
 
-    def _selesai_input_kredit(self, selesai_semua=True):
+    def _selesai_input_kredit(self, selesai_semua=True, gagal=None):
         self._kredit_aktif = False
         self._kredit_terputus = not selesai_semua
+        self._kredit_gagal = gagal
         self._atur_tombol_kredit(False)
         if selesai_semua:
             self.lbl_kredit_status.config(
                 text="Selesai. Periksa tabel lalu SIMPAN manual."
             )
             return
+        if gagal is not None:
+            self.lbl_kredit_status.config(
+                text=(
+                    f"Terhenti di {gagal['id']}. LEWATI untuk input manual, "
+                    "atau LANJUTKAN untuk mencoba lagi."
+                )
+            )
+            return
         progres = self._progres_kredit()
-        sisa = progres[1] if progres else 0
+        sisa = progres[2] if progres else 0
         self.lbl_kredit_status.config(
             text=(
                 f"Terhenti: {sisa} baris belum diproses. LANJUTKAN untuk "
