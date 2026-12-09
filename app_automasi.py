@@ -1033,8 +1033,6 @@ class AutoJasperApp:
             semua = isi_stok_opname.baca_excel(path, kode, self._sumber_konsi())
         except Exception:
             return None
-        if bool(self.var_konsi_ulang.get()):
-            return 0, 0, len(semua)
         status = isi_stok_opname.status_per_id(self._log_konsi(kode))
         sudah = sum(1 for r in semua if status.get(r["id"]) == "OK")
         lewat = sum(
@@ -1072,8 +1070,13 @@ class AutoJasperApp:
         else:
             self.lbl_konsi_status.config(text="Siap.")
 
-    def mulai_input_konsi(self):
-        """Menjalankan otomasi input di thread pekerja agar GUI tidak membeku."""
+    def mulai_input_konsi(self, lanjutkan=False):
+        """Menjalankan otomasi input di thread pekerja agar GUI tidak membeku.
+
+        lanjutkan=True dipakai tombol LANJUTKAN: proses selalu meneruskan dari
+        baris yang belum OK/LEWAT di log, tidak mengulang dari awal walau
+        'Proses ulang semua baris' sedang dicentang.
+        """
         if self._konsi_aktif:
             return
         if getattr(self, "_kredit_aktif", False):
@@ -1106,7 +1109,7 @@ class AutoJasperApp:
         self._konsi_terputus = False
         self._konsi_gagal = None
         self._atur_tombol_konsi(True)
-        ulang = bool(self.var_konsi_ulang.get())
+        ulang = False if lanjutkan else bool(self.var_konsi_ulang.get())
         sumber = self._sumber_konsi()
         self.lbl_konsi_status.config(text="Berjalan...")
         threading.Thread(
@@ -1312,7 +1315,7 @@ class AutoJasperApp:
             f"\n[LANJUT] Melanjutkan {sisa} baris yang belum selesai "
             f"({ringkas}).\n"
         )
-        self.mulai_input_konsi()
+        self.mulai_input_konsi(lanjutkan=True)
 
     def ekspor_log_konsi(self):
         """Ekspor log konsi kode terpilih menjadi xlsx (folder log-xlsx)."""
@@ -1661,8 +1664,6 @@ class AutoJasperApp:
             semua = isi_input_kredit.baca_excel(path, kode, self._sumber_kredit())
         except Exception:
             return None
-        if bool(self.var_kredit_ulang.get()):
-            return 0, 0, len(semua)
         status = isi_input_kredit.status_per_id(self._log_kredit(kode))
         sudah = sum(1 for r in semua if status.get(r["id"]) == "OK")
         lewat = sum(
@@ -1700,8 +1701,13 @@ class AutoJasperApp:
         else:
             self.lbl_kredit_status.config(text="Siap.")
 
-    def mulai_input_kredit(self):
-        """Menjalankan otomasi input kredit di thread pekerja."""
+    def mulai_input_kredit(self, lanjutkan=False):
+        """Menjalankan otomasi input kredit di thread pekerja.
+
+        lanjutkan=True dipakai tombol LANJUTKAN: proses selalu meneruskan dari
+        baris yang belum OK/LEWAT di log, tidak mengulang dari awal walau
+        'Proses ulang semua baris' sedang dicentang.
+        """
         if self._kredit_aktif:
             return
         if getattr(self, "_konsi_aktif", False):
@@ -1734,7 +1740,7 @@ class AutoJasperApp:
         self._kredit_terputus = False
         self._kredit_gagal = None
         self._atur_tombol_kredit(True)
-        ulang = bool(self.var_kredit_ulang.get())
+        ulang = False if lanjutkan else bool(self.var_kredit_ulang.get())
         sumber = self._sumber_kredit()
         self.lbl_kredit_status.config(text="Berjalan...")
         threading.Thread(
@@ -1935,7 +1941,7 @@ class AutoJasperApp:
             f"\n[LANJUT] Melanjutkan {sisa} baris yang belum selesai "
             f"({ringkas}).\n"
         )
-        self.mulai_input_kredit()
+        self.mulai_input_kredit(lanjutkan=True)
 
     def ekspor_log_kredit(self):
         """Ekspor log kredit kode terpilih menjadi xlsx (folder log-xlsx)."""
