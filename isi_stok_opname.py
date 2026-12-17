@@ -235,13 +235,17 @@ def id_cocok(id_sistem, produk_id):
 def kode_tersedia(baris):
     """Pilihan kode di dropdown tab Input Konsi.
 
-    Hanya kode "00" (digit ke-5 dan ke-6 Produk ID) yang ditampilkan. Bila di
-    file xlsx terdapat Produk ID 6 digit angka (kode lama), tambahkan pilihan
-    "Kode Lama" di bawahnya.
+    Semua kode kategori dari karakter ke-5 dan ke-6 Produk ID ditampilkan
+    (mis. "00", "JR"). Bila di file xlsx terdapat Produk ID 6 digit angka
+    (kode lama), tambahkan pilihan "Kode Lama" di bawahnya.
     """
-    kode = []
-    if any(kode_dari_id(r["id"]) == "00" for r in baris):
-        kode.append("00")
+    kode = sorted(
+        {
+            kode_dari_id(r["id"])
+            for r in baris
+            if len(str(r["id"]).strip()) >= 6 and kode_dari_id(r["id"]).strip()
+        }
+    )
     if any(adalah_kode_lama(r["id"]) for r in baris):
         kode.append(KODE_LAMA)
     return kode

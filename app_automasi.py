@@ -980,14 +980,14 @@ class AutoJasperApp:
                 )
                 return
 
-        # Tab Input Konsi hanya memakai kode "00" (digit ke-5 dan ke-6),
-        # ditambah pilihan "Kode Lama" bila ada Produk ID 6 digit angka.
+        # Semua kode kategori (digit ke-5 dan ke-6 Produk ID), ditambah
+        # pilihan "Kode Lama" bila ada Produk ID 6 digit angka.
         kode = isi_stok_opname.kode_tersedia(baris)
         if not kode:
             messagebox.showerror(
                 "XLSX Kosong",
-                f"Tidak ada baris ber-{sumber.title()} dengan kode '00' atau "
-                "Produk ID 6 digit angka (Kode Lama) di file ini.",
+                f"Tidak ada baris ber-{sumber.title()} yang bisa diinput "
+                "di file ini.",
             )
             return
 

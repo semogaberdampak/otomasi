@@ -4,6 +4,12 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/) dan
 [Semantic Versioning](https://semver.org/lang/id/). Entri baru ditambahkan
 otomatis oleh `python rilis.py`.
 
+## [1.9.2] - 2026-12-17
+- Perbaiki import file Excel di tab **Input Konsi**: semua kode kategori dari
+  karakter ke-5 dan ke-6 Produk ID kembali muncul di pilihan kode (tidak lagi
+  hanya kode `00`). Pilihan **Kode Lama** tetap ada sebagai fitur tambahan
+  untuk Produk ID 6 digit angka.
+
 ## [1.9.1] - 2026-12-09
 - Perbaiki LANJUTKAN agar meneruskan dari baris gagal, bukan mengulang dari awal
 
