@@ -16,6 +16,13 @@ import pyautogui
 from versi import __versi__
 from pembaruan import cek_versi_terbaru
 
+# Pembaca baris tabel aplikasi Java (metode clipboard Ctrl+C).
+# Dipakai untuk memeriksa tanggal transaksi dan mendeteksi halaman baru.
+try:
+    import pembaca_layar
+except Exception:  # pyperclip belum terpasang / file pendamping hilang
+    pembaca_layar = None
+
 # pyautogui.locateOnScreen(confidence=...) hanya bekerja bila OpenCV terpasang.
 # Saat .exe dibangun, cv2/numpy wajib ikut dibundel (lihat AutomasiNota.spec).
 try:
@@ -122,8 +129,8 @@ NAMA_FILE_LOG = jalur_berkas("automasi.log")
 # Pengaturan bawaan. Bisa diubah lewat 'pengaturan.json'.
 PENGATURAN_BAWAAN = {
     # Jumlah baris transaksi dalam satu halaman tabel Takom.
-    # Sesuaikan bila jumlah baris per halaman berbeda.
-    "transaksi_per_halaman": 10,
+    # Halaman aplikasi memuat maksimal 20 baris transaksi.
+    "transaksi_per_halaman": 20,
     # Tingkat keyakinan pencocokan gambar tombol (0.0 - 1.0).
     "confidence_gambar": 0.8,
     # Berapa kali tombol dicari ulang sebelum dianggap tidak ada.
@@ -435,6 +442,61 @@ def ambil_angka(pengaturan, kunci, bawaan, tipe=float):
         return bawaan
 
 
+def baca_entri_changelog():
+    """Membaca CHANGELOG.md menjadi daftar (judul versi, isi), terbaru dulu.
+
+    Setiap entri baru yang ditulis di CHANGELOG.md otomatis ikut tampil di
+    tab Changelog tanpa perlu mengubah kode.
+    """
+    jalur = jalur_berkas("CHANGELOG.md")
+    try:
+        with open(jalur, "r", encoding="utf-8") as f:
+            baris = f.read().splitlines()
+    except OSError:
+        return []
+
+    entri = []
+    judul = None
+    isi = []
+
+    def simpan():
+        if judul is not None:
+            entri.append((judul, "\n".join(isi).strip()))
+
+    for b in baris:
+        if b.startswith("## "):
+            simpan()
+            judul = b[3:].strip()
+            isi = []
+        elif judul is not None:
+            isi.append(b)
+    simpan()
+
+    def kunci(item):
+        cocok = re.search(r"(\d+)\.(\d+)\.(\d+)", item[0])
+        if cocok:
+            return tuple(int(x) for x in cocok.groups())
+        return (0, 0, 0)
+
+    entri.sort(key=kunci, reverse=True)
+    return entri
+
+
+def muat_kalibrasi_layar():
+    """Kalibrasi pembaca layar (dari kalibrasi.json di folder aplikasi)."""
+    kal = dict(pembaca_layar.KALIBRASI_BAWAAN) if pembaca_layar else {}
+    jalur = jalur_berkas("kalibrasi.json")
+    if os.path.exists(jalur):
+        try:
+            with open(jalur, "r", encoding="utf-8") as f:
+                isi = json.load(f)
+            if isinstance(isi, dict):
+                kal.update({k: v for k, v in isi.items() if k in kal})
+        except Exception:
+            pass
+    return kal
+
+
 def muat_pengaturan():
     """Memuat pengaturan.json; membuat file bawaan bila belum ada."""
     pengaturan = dict(PENGATURAN_BAWAAN)
@@ -523,9 +585,19 @@ class AutoJasperApp:
             1.5,
             max(0.3, ambil_angka(self.pengaturan, "kecepatan_respon", 0.6)),
         )
-        self.transaksi_per_halaman = max(
-            1, ambil_angka(self.pengaturan, "transaksi_per_halaman", 10, int)
+        # Halaman aplikasi maksimal 20 baris transaksi.
+        self.transaksi_per_halaman = min(
+            20, max(1, ambil_angka(self.pengaturan, "transaksi_per_halaman", 20, int))
         )
+        # Pembaca baris tabel (tanggal kolom ke-2, no. transaksi kolom ke-1).
+        self._pembaca_layar = None
+        if pembaca_layar is not None:
+            try:
+                self._pembaca_layar = pembaca_layar.PembacaLayar(
+                    muat_kalibrasi_layar()
+                )
+            except Exception:
+                self._pembaca_layar = None
         self._ui_queue = queue.Queue()
         self._log_lock = threading.Lock()
         self._progres_lock = threading.Lock()
@@ -740,6 +812,10 @@ class AutoJasperApp:
         # Tab pengaturan tampilan aplikasi
         self.create_tab_pengaturan()
 
+        # Tab Changelog: riwayat versi aplikasi, terbaru di atas,
+        # diletakkan di samping tab Pengaturan.
+        self.create_tab_changelog()
+
         # Footer versi: nomor versi naik setiap ada pembaruan (lihat versi.py
         # dan CHANGELOG.md; `python rilis.py patch|minor|major`).
         ttk.Label(
@@ -748,6 +824,64 @@ class AutoJasperApp:
             foreground="#777777",
             anchor="e",
         ).pack(fill="x", padx=12, pady=(0, 6))
+
+    def create_tab_changelog(self):
+        """Tab riwayat perubahan (membaca CHANGELOG.md, versi terbaru di atas)."""
+        self.tab_changelog = ttk.Frame(self.notebook)
+        self.notebook.add(self.tab_changelog, text=" Changelog ")
+
+        ttk.Label(
+            self.tab_changelog,
+            text="Riwayat Perubahan Aplikasi",
+            font=("Helvetica", 13, "bold"),
+            padding=(12, 10, 12, 0),
+        ).pack(anchor="w")
+        ttk.Label(
+            self.tab_changelog,
+            text="Versi terbaru tampil paling atas.",
+            foreground="#777777",
+            padding=(12, 0, 12, 6),
+        ).pack(anchor="w")
+
+        bingkai = ttk.Frame(self.tab_changelog, padding=(12, 0, 12, 10))
+        bingkai.pack(fill="both", expand=True)
+
+        self.txt_changelog = tk.Text(
+            bingkai,
+            state="normal",
+            wrap="word",
+            font=("Consolas", 9),
+            relief="solid",
+            borderwidth=1,
+        )
+        gulir = ttk.Scrollbar(
+            bingkai, orient="vertical", command=self.txt_changelog.yview
+        )
+        self.txt_changelog.config(yscrollcommand=gulir.set)
+        self.txt_changelog.pack(side="left", fill="both", expand=True)
+        gulir.pack(side="right", fill="y")
+
+        self.txt_changelog.tag_configure(
+            "judul", font=("Consolas", 10, "bold"), foreground="#1a5276"
+        )
+        self.txt_changelog.tag_configure(
+            "pisah", foreground="#999999"
+        )
+
+        entri = baca_entri_changelog()
+        if not entri:
+            self.txt_changelog.insert(
+                tk.END, "CHANGELOG.md tidak ditemukan di folder aplikasi.\n"
+            )
+        else:
+            for i, (judul, isi) in enumerate(entri):
+                if i:
+                    self.txt_changelog.insert(tk.END, "\n" + "-" * 60 + "\n", "pisah")
+                judul_rapi = judul.replace("[", "").replace("]", "")
+                self.txt_changelog.insert(tk.END, f"Versi {judul_rapi}\n", "judul")
+                if isi:
+                    self.txt_changelog.insert(tk.END, isi + "\n")
+        self.txt_changelog.config(state="disabled")
 
     def create_tab_placeholder(self, judul_tab, judul_isi):
         """Membuat tab kosong sebagai penanda fitur yang belum tersedia."""
@@ -3169,7 +3303,7 @@ class AutoJasperApp:
 
         thread = threading.Thread(
             target=self.jalankan_otomatisasi,
-            args=(tanggal, no_awal, no_akhir),
+            args=(tanggal, no_awal, no_akhir, tanggal_target),
             daemon=True,
         )
         thread.start()
@@ -3358,24 +3492,64 @@ class AutoJasperApp:
             )
         return False
 
+    def hapus_pdf_lama(self, nama_file_saja):
+        """FORCE OVERWRITE: hapus file PDF lama dengan nama yang sama.
+
+        Proses yang sedang berjalan adalah sumber kebenaran. File lama dihapus
+        lebih dulu supaya file hasil proses ini menimpa file lama tanpa dialog
+        timpa Windows. Mengembalikan True bila file lama dihapus.
+        """
+        folder = str(self.pengaturan.get("folder_pdf", "") or "").strip()
+        if not folder:
+            return False
+        jalur = os.path.join(
+            os.path.expanduser(folder), f"{nama_file_saja}.pdf"
+        )
+        if not os.path.exists(jalur):
+            return False
+        for _ in range(3):
+            try:
+                os.remove(jalur)
+                self.log(f"[TIMPA] File lama dihapus: {nama_file_saja}.pdf")
+                return True
+            except OSError:
+                time.sleep(0.3)
+        self.log(
+            f"[PERINGATAN] File lama '{nama_file_saja}.pdf' tidak bisa "
+            "dihapus (mungkin sedang dibuka). Dialog timpa akan diterima "
+            "otomatis."
+        )
+        return False
+
     def konfirmasi_timpa_file(self, judul_save):
-        """Menerima dialog 'file sudah ada' bawaan Windows bila muncul."""
+        """Menerima dialog 'file sudah ada' bawaan Windows bila muncul.
+
+        Dialog bisa muncul sedikit terlambat setelah Enter, jadi ditunggu
+        sebentar. Jendela apa pun yang bukan dialog simpan / aplikasi / GUI
+        dianggap dialog konfirmasi timpa.
+        """
         if not self.cek_jendela_aktif():
             return
-        judul = judul_jendela_aktif()
-        if not judul or judul == judul_save:
-            return
-        kata_kunci = (
-            "confirm", "konfirmasi", "simpan sebagai", "save as",
-            "replace", "timpa",
-        )
-        if any(k in judul.lower() for k in kata_kunci):
-            self.log(
-                f"[INFO] Dialog konfirmasi terdeteksi ('{judul}'), "
-                "menekan Enter untuk menerima."
-            )
-            pyautogui.press('enter')
-            time.sleep(0.5 * self.get_delay_multiplier())
+        batas = time.time() + 1.0
+        while self.is_running and time.time() < batas:
+            judul = judul_jendela_aktif()
+            if (
+                judul
+                and judul != judul_save
+                and judul not in (
+                    self._judul_aplikasi,
+                    self._judul_gui,
+                    self._judul_preview,
+                )
+            ):
+                self.log(
+                    f"[INFO] Dialog konfirmasi timpa terdeteksi ('{judul}'), "
+                    "menekan Enter untuk menerima."
+                )
+                pyautogui.press('enter')
+                time.sleep(0.5 * self.get_delay_multiplier())
+                return
+            time.sleep(0.1)
 
     def stempel_pdf(self, nama_file_saja):
         """Ukuran + waktu ubah berkas PDF tujuan (None bila belum ada)."""
@@ -3498,23 +3672,73 @@ class AutoJasperApp:
         self.simpan_screenshot_debug("preview")
         return False
 
-    def klik_next_pagination(self, mult):
-        """Mencari dan mengeklik tombol NEXT PAGINATION via 'tombol_next.png'"""
+    def baca_baris_tabel(self):
+        """Membaca baris tabel aplikasi Java yang sedang fokus.
+
+        Mengembalikan dict dari pembaca_layar (tanggal, no_transaksi, mentah,
+        valid, kosong), atau None bila pembaca tidak tersedia / gagal.
+        """
+        if self._pembaca_layar is None:
+            return None
+        try:
+            return self._pembaca_layar.baca_baris_sekarang()
+        except Exception as e:
+            self.log(f"[PERINGATAN] Gagal membaca baris tabel: {e}")
+            return None
+
+    def fokus_awal_halaman_baru(self, mult):
+        """Pindahkan selektor ke transaksi pertama halaman baru (TAB 3x)."""
+        for _ in range(3):
+            pyautogui.press('tab')
+            time.sleep(0.1 * mult)
+        time.sleep(0.25 * mult)
+
+    def klik_next_pagination(self, mult, sidik_sebelum=""):
+        """Klik tombol NEXT lalu tunggu halaman baru benar-benar termuat.
+
+        Setelah klik, TAB 3x untuk menempatkan selektor di transaksi pertama
+        halaman baru. Halaman dianggap berganti bila nomor/isi baris berubah
+        dibanding `sidik_sebelum`. Bila setelah batas waktu baris tetap sama
+        (atau kosong), berarti tidak ada halaman baru -> False.
+        """
         gambar = jalur_berkas('tombol_next.png')
         if not os.path.exists(gambar):
             self.log("[INFO] File 'tombol_next.png' tidak ada. Lewati pagination.")
             return False
 
         lokasi_next = self.cari_gambar(gambar)
-        if lokasi_next:
-            pyautogui.click(pyautogui.center(lokasi_next))
-            self.log("[INFO] Klik NEXT PAGINATION... Memuat halaman baru.")
-            time.sleep(
-                ambil_angka(self.pengaturan, "jeda_setelah_next", 2.5) * mult
-            )
+        if not lokasi_next:
+            self.log("[INFO] Tombol NEXT PAGINATION tidak ditemukan / Halaman Habis.")
+            return False
+
+        pyautogui.click(pyautogui.center(lokasi_next))
+        self.log("[INFO] Klik NEXT PAGINATION... Menunggu halaman baru.")
+        time.sleep(
+            ambil_angka(self.pengaturan, "jeda_setelah_next", 2.5) * mult
+        )
+        self.fokus_awal_halaman_baru(mult)
+
+        if self._pembaca_layar is None:
+            # Tidak bisa memeriksa isi halaman: percayai jeda sebelumnya.
             return True
 
-        self.log("[INFO] Tombol NEXT PAGINATION tidak ditemukan / Halaman Habis.")
+        # Koneksi bisa lambat: tunggu sampai batas waktu sebelum menyerah.
+        timeout = max(3.0, ambil_angka(self.pengaturan, "timeout_jendela", 20))
+        batas = time.time() + timeout
+        while self.is_running and time.time() < batas:
+            data = self.baca_baris_tabel()
+            if data and data.get("valid"):
+                sidik_baru = data.get("mentah", "")
+                if not sidik_sebelum or sidik_baru != sidik_sebelum:
+                    self.log("[INFO] Halaman baru termuat.")
+                    return True
+            time.sleep(0.5)
+
+        if self.is_running:
+            self.log(
+                f"[INFO] Halaman baru tidak muncul setelah {timeout:.0f} detik. "
+                "Transaksi pada tanggal ini sudah selesai."
+            )
         return False
 
     def pindah_ke_baris_berikutnya(self, mult):
@@ -3537,7 +3761,10 @@ class AutoJasperApp:
         """
         pyautogui.PAUSE = 0.2 * mult  # Jeda aksi internal pyautogui
         cek = self.cek_jendela_aktif()
-        # Catat kondisi berkas sebelum proses untuk mendeteksi PDF basi.
+        # FORCE OVERWRITE: file lama dihapus dulu agar hasil proses ini
+        # menjadi file yang tersimpan (file lama hilang). Setelah itu catat
+        # stempel berkas sisa (bila hapus gagal) untuk deteksi PDF basi.
+        self.hapus_pdf_lama(nama_file_saja)
         stempel_awal = self.stempel_pdf(nama_file_saja)
         # Judul preview selalu direset, supaya judul transaksi sebelumnya tidak
         # dipakai untuk memverifikasi penutupan jendela.
@@ -3698,9 +3925,15 @@ class AutoJasperApp:
         self.log(f"[BERHASIL] Tersimpan: {nama_file_saja}.pdf")
         return True
 
-    def jalankan_otomatisasi(self, tanggal, no_awal, no_akhir):
+    def jalankan_otomatisasi(self, tanggal, no_awal, no_akhir, tanggal_target=None):
         """Fungsi Utama Pengendali Alur (dijalankan di thread pekerja)."""
         jumlah_transaksi = no_akhir - no_awal + 1
+
+        if tanggal_target is None and pembaca_layar is not None:
+            try:
+                tanggal_target = datetime.strptime(tanggal, "%d-%m-%y").date()
+            except ValueError:
+                tanggal_target = None
 
         mult = self.get_delay_multiplier()
 
@@ -3729,6 +3962,19 @@ class AutoJasperApp:
                 "[INFO] Verifikasi berkas nonaktif karena folder tujuan belum "
                 "dipilih."
             )
+        if self._pembaca_layar is None:
+            self.log(
+                "[PERINGATAN] Pembaca layar tidak tersedia. Tanggal transaksi "
+                "tidak bisa diperiksa; alur memakai jumlah baris per halaman."
+            )
+        else:
+            target_teks = (
+                tanggal_target.strftime("%d-%m-%Y") if tanggal_target else "-"
+            )
+            self.log(
+                "[INFO] Tanggal transaksi diperiksa dari kolom ke-2 "
+                f"(target: {target_teks})."
+            )
         self.log("=" * 45)
 
         hitung_mundur = max(
@@ -3749,9 +3995,11 @@ class AutoJasperApp:
         # itu baris dihitung dari transaksi yang benar-benar diproses, bukan
         # ditebak dari nomor transaksi.
         baris_di_halaman = (counter_transaksi - 1) % self.transaksi_per_halaman
+        sidik_baris_terakhir = ""
 
         while self.is_running and jumlah_diproses < jumlah_transaksi:
             self.log(f"=== Memproses Halaman {halaman} ===")
+            tanggal_selesai = False
 
             # Proses baris sampai halaman penuh atau rentang transaksi habis.
             while (
@@ -3762,6 +4010,34 @@ class AutoJasperApp:
 
                 # Ambil nilai terbaru slider kecepatan jika pengguna mengubahnya di tengah jalan
                 mult = self.get_delay_multiplier()
+
+                # Periksa tanggal transaksi pada baris yang sedang fokus
+                # (kolom ke-2, format dd-mm-yyyy).
+                if self._pembaca_layar is not None:
+                    data_baris = self.baca_baris_tabel()
+                    if not data_baris or not data_baris.get("valid"):
+                        self.log(
+                            "[INFO] Baris aktif kosong / tanggal tidak terbaca. "
+                            "Transaksi pada tanggal ini sudah selesai."
+                        )
+                        tanggal_selesai = True
+                        break
+                    tgl_baris = data_baris.get("tanggal")
+                    if tanggal_target is not None and tgl_baris != tanggal_target:
+                        tgl_teks = (
+                            tgl_baris.strftime("%d-%m-%Y") if tgl_baris else "-"
+                        )
+                        self.log(
+                            f"[INFO] Tanggal di baris aktif ({tgl_teks}) bukan "
+                            f"tanggal target "
+                            f"({tanggal_target.strftime('%d-%m-%Y')}). "
+                            "Transaksi tanggal target sudah selesai."
+                        )
+                        tanggal_selesai = True
+                        break
+                    sidik_baris_terakhir = (
+                        data_baris.get("mentah", "") or sidik_baris_terakhir
+                    )
 
                 digit_3 = f"{counter_transaksi:03d}"
                 nama_file_saja = f"{tanggal}-{digit_3}"
@@ -3807,17 +4083,30 @@ class AutoJasperApp:
                 baris_di_halaman += 1
                 self.catat_progres(counter_transaksi - 1)
 
+                # Halaman penuh (20 baris): jangan turun baris, langsung
+                # pindah halaman di luar loop ini.
+                if baris_di_halaman >= self.transaksi_per_halaman:
+                    break
+
                 # Navigasi TAB 8x + DOWN 1x untuk pindah baris
                 self.pindah_ke_baris_berikutnya(mult)
 
-            if jumlah_diproses < jumlah_transaksi and self.is_running:
-                berhasil_next = self.klik_next_pagination(mult)
+            if tanggal_selesai or not self.is_running:
+                break
+            if jumlah_diproses >= jumlah_transaksi:
+                break
+            if baris_di_halaman >= self.transaksi_per_halaman:
+                berhasil_next = self.klik_next_pagination(
+                    mult, sidik_baris_terakhir
+                )
                 if not berhasil_next:
                     self.log("[STOP] Data pada tanggal terpilih sudah habis.")
                     break
                 baris_di_halaman = 0  # halaman baru dimulai dari baris pertama
-
-            halaman += 1
+                halaman += 1
+            else:
+                # Baris habis sebelum halaman penuh: data tanggal selesai.
+                break
 
         selesai = jumlah_diproses >= jumlah_transaksi
         self.catat_progres(counter_transaksi - 1, selesai=selesai)

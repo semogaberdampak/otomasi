@@ -4,6 +4,29 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/) dan
 [Semantic Versioning](https://semver.org/lang/id/). Entri baru ditambahkan
 otomatis oleh `python rilis.py`.
 
+## [1.12.1] - 2026-12-22
+- Tab **Changelog** dipindah ke samping tab **Pengaturan**.
+
+## [1.12.0] - 2026-12-22
+- Tambah tab **Changelog** di samping tab Automasi Jasper. Tab ini membaca
+  `CHANGELOG.md` dan menampilkan seluruh riwayat versi dari build pertama
+  sampai terbaru, dengan versi terbaru paling atas (urut menurun).
+
+## [1.11.0] - 2026-12-22
+- Tab **Automasi Jasper**: tambah **FORCE OVERWRITE**. File PDF lama dengan
+  nama yang sama dihapus lebih dulu sebelum proses simpan, sehingga file hasil
+  proses yang sedang berjalan selalu menang dan file lama hilang.
+- Dialog timpa Windows (bila tetap muncul, misalnya file lama sedang dibuka)
+  kini ditunggu dan diterima otomatis.
+
+## [1.10.0] - 2026-12-22
+- Tab **Automasi Jasper**: pagination otomatis kini memakai maksimal 20 baris
+  per halaman. Tanggal transaksi (kolom ke-2) diperiksa sebelum tiap baris
+  diproses; proses berhenti bila tanggal target sudah habis.
+- Setelah klik tombol NEXT, aplikasi menekan TAB 3x untuk memilih transaksi
+  pertama halaman baru, lalu menunggu sampai halaman baru benar-benar muncul.
+  Bila halaman baru tidak muncul (koneksi lambat sekalipun), proses berhenti.
+
 ## [1.9.2] - 2026-12-17
 - Perbaiki import file Excel di tab **Input Konsi**: semua kode kategori dari
   karakter ke-5 dan ke-6 Produk ID kembali muncul di pilihan kode (tidak lagi

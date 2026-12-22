@@ -5,7 +5,7 @@ a = Analysis(
     ['app_automasi.py'],
     pathex=[],
     binaries=[],
-    datas=[('tombol_preview.png', '.'), ('tombol_next.png', '.')],
+    datas=[('tombol_preview.png', '.'), ('tombol_next.png', '.'), ('CHANGELOG.md', '.')],
     # cv2 + numpy wajib dibundel: pyautogui.locateOnScreen(confidence=...)
     # membutuhkan OpenCV. Tanpa keduanya, deteksi tombol selalu gagal di .exe.
     hiddenimports=['tkcalendar', 'babel.numbers', 'cv2', 'numpy', 'pyscreeze'],
